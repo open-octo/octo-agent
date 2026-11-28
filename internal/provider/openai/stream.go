@@ -55,7 +55,7 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 		Messages:       msgs,
 		Stream:         true,
 		StreamOptions:  &apiStreamOptions{IncludeUsage: true},
-		Tools:          toAPITools(req.Tools),
+		Tools:          toAPITools(req.Tools, c.ServerWebSearch),
 		PromptCacheKey: c.promptCacheKey(req.CacheKey),
 	}
 	c.applyReasoning(&body, req.ReasoningEffort)

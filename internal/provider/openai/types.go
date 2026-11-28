@@ -20,10 +20,14 @@ type apiFunction struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
-// apiTool wraps an apiFunction with a type discriminator (always "function").
+// apiTool is one entry of the request's tools array: either a client-defined
+// function tool or a provider-side server tool. Function is a pointer so a
+// server tool entry omits the field entirely — DeepSeek selects the server tool
+// by type and does not document a function object beside it.
 type apiTool struct {
-	Type     string      `json:"type"` // "function"
-	Function apiFunction `json:"function"`
+	Type     string       `json:"type"`               // "function" | "deepseek_web_search"
+	Name     string       `json:"name,omitempty"`     // server tools only
+	Function *apiFunction `json:"function,omitempty"` // function tools only
 }
 
 // apiRequest is the wire-level JSON body of POST /v1/chat/completions.
