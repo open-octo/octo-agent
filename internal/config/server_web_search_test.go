@@ -1,8 +1,60 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
 
-// ServerWebSearchEligible decides whether an endpoint/model pair may declare
+	"gopkg.in/yaml.v3"
+)
+
+// The flag has to survive a config round-trip: users hand-edit it, and the
+// endpoint editor writes it back.
+func TestEndpoint_ServerWebSearchRoundTrips(t *testing.T) {
+	home := setHome(t)
+	writeOcto(t, home, "config.yml",
+		"endpoints:\n"+
+			"  - id: ds\n"+
+			"    provider: deepseek\n"+
+			"    server_web_search: true\n"+
+			"    models:\n"+
+			"      - model: deepseek-flash\n"+
+			"default_model: ds::deepseek-flash\n")
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(c.Endpoints) != 1 || !c.Endpoints[0].ServerWebSearch {
+		t.Fatalf("endpoints = %+v, want one with server_web_search", c.Endpoints)
+	}
+
+	if err := c.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	again, err := Load()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !again.Endpoints[0].ServerWebSearch {
+		t.Errorf("server_web_search lost on save/reload: %+v", again.Endpoints[0])
+	}
+}
+
+// Absent means false, and the field must stay out of the file when false so an
+// untouched config keeps reading the way it did before this option existed.
+func TestEndpoint_ServerWebSearchOmittedWhenFalse(t *testing.T) {
+	c := Config{Endpoints: []Endpoint{{
+		ID: "ds", Provider: "deepseek", Models: []EndpointModel{{Model: "deepseek-flash"}},
+	}}}
+	out, err := yaml.Marshal(c)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(out), "server_web_search") {
+		t.Errorf("false flag should be omitted; got:\n%s", out)
+	}
+}
+
 // DeepSeek's server-side search tool. Four conditions, all required; each case
 // below flips exactly one of them.
 func TestServerWebSearchEligible(t *testing.T) {

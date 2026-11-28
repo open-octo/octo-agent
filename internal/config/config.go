@@ -149,6 +149,12 @@ type Endpoint struct {
 	// run at once. There is no UI for these: hand-edit config.yml.
 	RPM            int `yaml:"rpm,omitempty"`
 	MaxConcurrency int `yaml:"max_concurrency,omitempty"`
+	// ServerWebSearch declares DeepSeek's server-side deepseek_web_search tool
+	// on this endpoint's requests. Only effective for a DeepSeek endpoint on the
+	// official host with the deepseek-flash model — see
+	// ServerWebSearchEligible. Hand-editable and shown in the endpoint editor;
+	// takes effect on the next turn, no restart.
+	ServerWebSearch bool `yaml:"server_web_search,omitempty"`
 	// Models is the list of models offered through this endpoint. Each
 	// carries its own Vision flag (model-level capability, not endpoint-level).
 	Models []EndpointModel `yaml:"models"`
