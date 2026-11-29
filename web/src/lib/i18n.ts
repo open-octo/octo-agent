@@ -262,6 +262,11 @@ export const en: Record<string, string> = {
   "tools.undo_done": "Restored",
   "tools.search_scraped": "Scraped results — a search API key returns better ones.",
   "tools.search_get_key": "Compare search APIs",
+  // Server-side search steps (ServerToolCard.svelte)
+  "server_tool.searching": "Searching: {q}",
+  "server_tool.searching_generic": "Searching…",
+  "server_tool.opening_generic": "Opening page…",
+  "server_tool.results": "results",
   // MCP view (McpView.svelte)
   "mcp.toast_removed": "Server removed",
   "mcp.confirm_delete": "Delete MCP server \"{name}\"?",
@@ -1305,6 +1310,11 @@ export const zh: Record<string, string> = {
   "tools.undo_done": "已还原",
   "tools.search_scraped": "抓取结果 — 配一把搜索 API key 质量会好很多。",
   "tools.search_get_key": "对比搜索 API",
+  // 服务端搜索步骤 (ServerToolCard.svelte)
+  "server_tool.searching": "搜索：{q}",
+  "server_tool.searching_generic": "搜索中…",
+  "server_tool.opening_generic": "打开页面…",
+  "server_tool.results": "条结果",
   // MCP 视图 (McpView.svelte)
   "mcp.toast_removed": "服务器已移除",
   "mcp.confirm_delete": "确认删除 MCP 服务器 \"{name}\"？",

@@ -296,10 +296,6 @@ type streamChoice struct {
 	Delta           streamDelta      `json:"delta"`
 	FinishReason    string           `json:"finish_reason,omitempty"`
 	ServerToolEvent *serverToolEvent `json:"server_tool_event,omitempty"`
-	// ServerToolCalls is DeepSeek's extension: the complete server-side tool
-	// steps for this turn, sent once on the final choice that carries
-	// finish_reason. It sits on the choice object, NOT inside delta.
-	ServerToolCalls []serverToolStep `json:"server_tool_calls,omitempty"`
 	// Usage is populated by some compatible backends (e.g. Kimi) inside the
 	// final choice object rather than at the chunk level. We read it here as
 	// a fallback when the top-level chunk.Usage is absent.
@@ -364,6 +360,10 @@ type streamDelta struct {
 	Content          string                `json:"content,omitempty"`
 	ReasoningContent string                `json:"reasoning_content,omitempty"`
 	ToolCalls        []streamToolCallDelta `json:"tool_calls,omitempty"`
+	// ServerToolCalls is DeepSeek's extension: the complete server-side tool
+	// steps for this turn, sent once in the final chunk that carries
+	// finish_reason.
+	ServerToolCalls []serverToolStep `json:"server_tool_calls,omitempty"`
 }
 
 // serverToolStep groups the calls of one reasoning step.

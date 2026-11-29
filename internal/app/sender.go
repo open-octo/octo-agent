@@ -417,6 +417,7 @@ func (s sender) SendMessagesWithTools(
 		Tools:           toolDefs,
 		ThinkingBudget:  s.thinkingBudget,
 		ReasoningEffort: s.reasoningEffort,
+		OnServerTool:    serverToolSink(ctx),
 	})
 	if err != nil {
 		return agent.Reply{}, err

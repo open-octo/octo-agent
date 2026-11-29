@@ -259,6 +259,21 @@ export function wireMobileSession(sid: string): () => void {
     chatThinking.update(tt => ({ ...tt, [sid]: (tt[sid] ?? '') + (ev.text ?? '') }))
   }))
 
+  // Server-side search steps. Mobile keeps a minimal live view: append/update
+  // the same store the desktop uses so the panel can show search progress.
+  cleanups.push(ws.on('server_tool_step', (ev: any) => {
+    if (!forSid(ev)) return
+    const step = ev.step
+    if (!step?.id) return
+    chatServerToolSteps.update(m => {
+      const arr = [...(m[sid] || [])]
+      const idx = arr.findIndex((s: any) => s.id === step.id)
+      if (idx >= 0) arr[idx] = step
+      else arr.push(step)
+      return { ...m, [sid]: arr }
+    })
+  }))
+
   cleanups.push(ws.on('assistant_message', (ev: any) => {
     if (!forSid(ev)) return
     const think = ev.thinking ?? ''

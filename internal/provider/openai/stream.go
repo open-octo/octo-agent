@@ -233,8 +233,8 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 		// steps may have completed without a call_completed event (e.g. the
 		// stream was cut short); fill them in from the final block so the UI
 		// still shows a result count instead of a dangling "running" row.
-		if len(choice.ServerToolCalls) > 0 && onServerTool != nil {
-			for _, step := range choice.ServerToolCalls {
+		if len(choice.Delta.ServerToolCalls) > 0 && onServerTool != nil {
+			for _, step := range choice.Delta.ServerToolCalls {
 				for _, call := range step.Calls {
 					if call.Status != "" && !completedCalls[call.ID] {
 						onServerTool(toProviderStep(call, call.Status))

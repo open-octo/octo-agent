@@ -50,3 +50,29 @@ func ServerToolSinkFrom(ctx context.Context) func(ServerToolStep) {
 	fn, _ := ctx.Value(ctxKeyServerToolSink{}).(func(ServerToolStep))
 	return fn
 }
+
+// serverToolMaxSources caps how many search results one event carries. The
+// replay buffer and the WS stream both hold these, so an upstream that returns
+// hundreds of hits would otherwise bloat both.
+const serverToolMaxSources = 10
+
+// serverToolMaxSnippetRunes caps each snippet's length. Same reason.
+const serverToolMaxSnippetRunes = 300
+
+// capServerToolStep truncates a step's payload before it becomes an event.
+// ID/action/status are preserved; sources beyond the cap are dropped and long
+// snippets are cut. Returns the same pointer when nothing needs to change.
+func capServerToolStep(step *ServerToolStep) *ServerToolStep {
+	if step == nil {
+		return nil
+	}
+	if len(step.Sources) > serverToolMaxSources {
+		step.Sources = step.Sources[:serverToolMaxSources]
+	}
+	for i := range step.Sources {
+		if r := []rune(step.Sources[i].Snippet); len(r) > serverToolMaxSnippetRunes {
+			step.Sources[i].Snippet = string(r[:serverToolMaxSnippetRunes]) + "…"
+		}
+	}
+	return step
+}

@@ -144,6 +144,7 @@ const EventToolOutputCap = 8 * 1024
 //   - EventCompactDone:     Compact (BeforeTokens, AfterTokens, FoldedMsgs)
 //   - EventGoalUpdated:     Goal
 //   - EventImageDescribing: ImageName, ImageIndex, ImageTotal, ImageStatus, Err (on "failed")
+//   - EventServerTool:      ServerTool
 //
 // JSON tags are included so the WS transport (M8 web server) can marshal
 // events directly without an intermediate type.

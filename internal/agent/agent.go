@@ -1031,10 +1031,11 @@ func (a *Agent) RunStream(
 
 	// Server-side tool steps are stamped into ctx so the sender adapter can
 	// forward them to the provider's OnServerTool without changing the Sender
-	// interface.
+	// interface. Steps are capped in size: upstream-controlled search results
+	// must not bloat the event stream or the replay buffer.
 	if handler != nil {
 		ctx = WithServerToolSink(ctx, func(step ServerToolStep) {
-			handler(AgentEvent{Kind: EventServerTool, ServerTool: &step})
+			handler(AgentEvent{Kind: EventServerTool, ServerTool: capServerToolStep(&step)})
 		})
 	}
 
