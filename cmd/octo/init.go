@@ -65,7 +65,7 @@ func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	llmSender, err := buildSender(provName, entry, stderr, senderTuning{})
+	llmSender, err := buildSender(provName, entry, stderr, senderTuning{}, entry.Model)
 	if err != nil {
 		return 1
 	}

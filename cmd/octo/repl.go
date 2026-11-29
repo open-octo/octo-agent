@@ -175,7 +175,7 @@ func (cfg *replConfig) ensureSender(targetModel string, tuning senderTuning) (co
 	if provName == cfg.providerName && entry.BaseURL == cfg.configEntry.BaseURL {
 		return entry, nil // no rebuild needed
 	}
-	newSender, err := buildSender(provName, entry, cfg.stderr, tuning)
+	newSender, err := buildSender(provName, entry, cfg.stderr, tuning, entry.Model)
 	if err != nil {
 		return config.ModelEntry{}, err
 	}

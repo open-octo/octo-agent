@@ -778,7 +778,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		thinkingBudget:  anthropicThinkingBudget(resolvedEffort),
 		reasoningEffort: resolvedEffort,
 		showReasoning:   resolvedShowReasoning,
-	})
+	}, resolvedModel)
 	if err != nil {
 		// If the sender failed because of a missing API key and we're on an
 		// interactive terminal, run the config wizard automatically rather than
@@ -800,7 +800,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				thinkingBudget:  anthropicThinkingBudget(resolvedEffort),
 				reasoningEffort: resolvedEffort,
 				showReasoning:   resolvedShowReasoning,
-			})
+			}, resolvedModel)
 			if err != nil {
 				return 1
 			}
@@ -938,7 +938,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// A build failure (missing key, unknown provider) just leaves the primary
 	// in charge — never fail startup over the lite entry.
 	if liteEntry, ok := cfg.EntryByModel(cfg.Lite); ok && liteEntry.Model != "" {
-		if liteSender, lerr := buildSender(liteEntry.Provider, liteEntry, io.Discard, senderTuning{}); lerr == nil {
+		if liteSender, lerr := buildSender(liteEntry.Provider, liteEntry, io.Discard, senderTuning{}, liteEntry.Model); lerr == nil {
 			a.SetLiteModelDeployment(liteSender, liteEntry.Model, liteEntry.EffectiveContextWindow(), liteEntry.EndpointID)
 		}
 	}
@@ -1278,7 +1278,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 							thinkingBudget:  anthropicThinkingBudget(resolvedEffort),
 							reasoningEffort: resolvedEffort,
 							showReasoning:   resolvedShowReasoning,
-						})
+						}, m)
 						if serr != nil {
 							// Rebuild failed (missing key, …) — revert to the
 							// default rather than sending the session's model
@@ -1543,7 +1543,7 @@ type senderTuning struct {
 // single place that constructs provider clients. On a configuration error it
 // writes a user-facing message to stderr and returns a non-nil error. A fresh
 // prompt-cache key is generated per call.
-func buildSender(name string, entry config.ModelEntry, stderr io.Writer, tuning senderTuning) (agent.Sender, error) {
+func buildSender(name string, entry config.ModelEntry, stderr io.Writer, tuning senderTuning, resolvedModel string) (agent.Sender, error) {
 	apiKey, err := resolveAPIKey(name, entry, stderr)
 	if err != nil {
 		return nil, err
@@ -1552,12 +1552,16 @@ func buildSender(name string, entry config.ModelEntry, stderr io.Writer, tuning 
 	// only when the resolved provider is that entry's provider — see
 	// app.EntryConnectionOverrides.
 	conn := app.EntryConnectionOverrides(name, entry)
+	// Eligibility must be checked against the values the request will actually
+	// use: an env/flag override can redirect the base URL or switch the model
+	// away from what the config entry says.
+	effectiveBaseURL := resolveBaseURL(name, entry)
 	s, err := app.NewSender(app.SenderOptions{
 		Provider:        name,
 		APIKey:          apiKey,
-		BaseURL:         resolveBaseURL(name, entry),
+		BaseURL:         effectiveBaseURL,
 		Protocol:        conn.Protocol,
-		ServerWebSearch: config.ServerWebSearchEligible(name, entry.BaseURL, conn.Protocol, entry.Model),
+		ServerWebSearch: entry.ServerWebSearch && config.ServerWebSearchEligible(name, effectiveBaseURL, conn.Protocol, resolvedModel),
 		Headers:         conn.Headers,
 		RPM:             conn.RPM,
 		MaxConcurrency:  conn.MaxConcurrency,

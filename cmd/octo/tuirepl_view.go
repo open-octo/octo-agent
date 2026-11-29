@@ -1412,7 +1412,7 @@ func (m *tuiModel) dispatchThinking(level string) (tea.Model, tea.Cmd) {
 		tuning.thinkingBudget = anthropicThinkingBudget(level)
 	}
 
-	newSender, err := buildSender(m.cfg.providerName, m.cfg.configEntry, m.cfg.stderr, tuning)
+	newSender, err := buildSender(m.cfg.providerName, m.cfg.configEntry, m.cfg.stderr, tuning, m.a.GetModel())
 	if err != nil {
 		m.println(errorStyle.Render(fmt.Sprintf("Failed to rebuild sender: %v", err)))
 		return m, nil
