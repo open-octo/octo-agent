@@ -37,6 +37,11 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 	onChunk := cb.OnText
 	onToolDelta := cb.OnToolDelta
 	onThinking := cb.OnThinking
+	onServerTool := cb.OnServerTool
+	// completedCalls tracks server-side tool calls whose final status was already
+	// reported. The final delta.server_tool_calls block repeats every call, so
+	// without this the UI would see each completed step twice.
+	completedCalls := map[string]bool{}
 	if req.Model == "" {
 		return provider.Response{}, errors.New("openai: req.Model is required")
 	}
@@ -194,6 +199,23 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 			continue
 		}
 		choice := ch.Choices[0]
+		// DeepSeek's server-side search progress arrives as an extension field
+		// on the choice object. call_started and call_completed each carry the
+		// action (queries / url / pattern) and, on completion, the results.
+		if choice.ServerToolEvent != nil && onServerTool != nil {
+			ev := choice.ServerToolEvent
+			switch ev.Type {
+			case "call_started":
+				onServerTool(toProviderStep(ev.Call, "started"))
+			case "call_completed":
+				status := ev.Call.Status
+				if status == "" {
+					status = "completed"
+				}
+				onServerTool(toProviderStep(ev.Call, status))
+				completedCalls[ev.Call.ID] = true
+			}
+		}
 		// Some compatible backends (Kimi) embed usage inside the choice object
 		// rather than at the chunk level. Prefer chunk-level but fall back.
 		if choice.Usage != nil {
@@ -205,6 +227,19 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 			contentB.WriteString(choice.Delta.Content)
 			if onChunk != nil {
 				onChunk(choice.Delta.Content)
+			}
+		}
+		// The final chunk carries the complete server_tool_calls array. Some
+		// steps may have completed without a call_completed event (e.g. the
+		// stream was cut short); fill them in from the final block so the UI
+		// still shows a result count instead of a dangling "running" row.
+		if len(choice.ServerToolCalls) > 0 && onServerTool != nil {
+			for _, step := range choice.ServerToolCalls {
+				for _, call := range step.Calls {
+					if call.Status != "" && !completedCalls[call.ID] {
+						onServerTool(toProviderStep(call, call.Status))
+					}
+				}
 			}
 		}
 		// Reasoning trace from thinking models streams in its own delta field.

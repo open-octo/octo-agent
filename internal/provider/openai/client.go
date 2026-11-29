@@ -359,6 +359,18 @@ func (c *Client) Send(ctx context.Context, req provider.Request) (provider.Respo
 	}
 	first := apiResp.Choices[0]
 
+	// DeepSeek reports server-side search steps on the assistant message. Emit
+	// them as observability events so the UI can show what the service did.
+	if req.OnServerTool != nil {
+		for _, step := range first.Message.ServerToolCalls {
+			for _, call := range step.Calls {
+				if call.Status != "" {
+					req.OnServerTool(toProviderStep(call, call.Status))
+				}
+			}
+		}
+	}
+
 	// Convert tool calls to agent.ContentBlock.
 	var blocks []agent.ContentBlock
 	var stopReason = first.FinishReason

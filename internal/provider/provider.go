@@ -50,6 +50,11 @@ type Request struct {
 	// output_config.effort on modern Claude models (adaptive thinking) and
 	// falls back to ThinkingBudget on older Claude / Kimi-for-coding.
 	ReasoningEffort string
+
+	// OnServerTool, when non-nil, receives each server-side tool step the
+	// provider reports. It is set for both Send and SendStream so non-streaming
+	// callers still get the events. Nil-safe.
+	OnServerTool func(step ServerToolStep)
 }
 
 // Response is the assistant reply produced by Send.
@@ -110,6 +115,43 @@ type StreamCallbacks struct {
 	// to form the full trace. Fires before any OnText/OnToolDelta for the turn,
 	// since the thinking block streams first. Nil-safe.
 	OnThinking func(thinkingDelta string)
+
+	// OnServerTool fires for each server-side tool step the provider reports
+	// (e.g. DeepSeek's deepseek_web_search). The service executes these, so
+	// this is observability only — no ToolExecutor is involved. Nil-safe.
+	OnServerTool func(step ServerToolStep)
+}
+
+// ServerToolStep is one server-side tool call reported by the provider. Search
+// results ride Sources; page actions ride Page. DeepSeek nests these under
+// message.server_tool_calls (non-streaming) and server_tool_event (streaming).
+type ServerToolStep struct {
+	ID      string             `json:"id"`
+	Kind    string             `json:"kind"`   // search | deep_search | image_search | deep_image_search
+	Action  string             `json:"action"` // search | open_page | find_in_page
+	Queries []string           `json:"queries,omitempty"`
+	URL     string             `json:"url,omitempty"`     // open_page / find_in_page
+	Pattern string             `json:"pattern,omitempty"` // find_in_page
+	Status  string             `json:"status"`            // started | completed | failed
+	Error   string             `json:"error,omitempty"`   // failed 时的 error_code
+	Sources []ServerToolSource `json:"sources,omitempty"`
+	Page    *ServerToolPage    `json:"page,omitempty"`
+}
+
+// ServerToolSource is one search result from the service.
+type ServerToolSource struct {
+	Title     string `json:"title"`
+	URL       string `json:"url"`
+	Snippet   string `json:"snippet,omitempty"`
+	SiteName  string `json:"site_name,omitempty"`
+	Published string `json:"published_at,omitempty"` // 原文 page_age / published_at，原样透传
+}
+
+// ServerToolPage describes an opened page (open_page / find_in_page).
+type ServerToolPage struct {
+	URL       string `json:"url"`
+	Title     string `json:"title,omitempty"`
+	Published string `json:"published_at,omitempty"`
 }
 
 // StreamingProvider extends Provider with the ability to stream the

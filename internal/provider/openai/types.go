@@ -11,6 +11,8 @@ package openai
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/open-octo/octo-agent/internal/provider"
 )
 
 // apiFunction describes the callable function part of a tool.
@@ -102,6 +104,9 @@ type apiMessage struct {
 	Content    string        `json:"-"`
 	ToolCalls  []apiToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
+	// ServerToolCalls is DeepSeek's extension: server-side search steps for
+	// this turn. Present on the assistant message in a non-streaming response.
+	ServerToolCalls []serverToolStep `json:"server_tool_calls,omitempty"`
 	// ReasoningContent is the thinking trace returned by reasoning models
 	// (deepseek-v4 etc.). It must be echoed back on the assistant message that
 	// carries tool_calls, or the next request is rejected. DeepSeek V4 goes
@@ -284,14 +289,72 @@ type streamChunk struct {
 }
 
 // streamChoice mirrors apiChoice but with Delta in place of Message.
+// ServerToolEvent is DeepSeek's extension for server-side search progress
+// (server_tool_event on the choice object, not inside delta).
 type streamChoice struct {
-	Index        int         `json:"index"`
-	Delta        streamDelta `json:"delta"`
-	FinishReason string      `json:"finish_reason,omitempty"`
+	Index           int              `json:"index"`
+	Delta           streamDelta      `json:"delta"`
+	FinishReason    string           `json:"finish_reason,omitempty"`
+	ServerToolEvent *serverToolEvent `json:"server_tool_event,omitempty"`
+	// ServerToolCalls is DeepSeek's extension: the complete server-side tool
+	// steps for this turn, sent once on the final choice that carries
+	// finish_reason. It sits on the choice object, NOT inside delta.
+	ServerToolCalls []serverToolStep `json:"server_tool_calls,omitempty"`
 	// Usage is populated by some compatible backends (e.g. Kimi) inside the
 	// final choice object rather than at the chunk level. We read it here as
 	// a fallback when the top-level chunk.Usage is absent.
 	Usage *apiUsage `json:"usage,omitempty"`
+}
+
+// serverToolEvent is one server_tool_event chunk. Type is call_started or
+// call_completed; Step is the step index; Call carries the action and results.
+type serverToolEvent struct {
+	Type string         `json:"type"`
+	Step int            `json:"step"`
+	Call serverToolCall `json:"call"`
+}
+
+// serverToolCall is one call inside a step, used both in server_tool_event
+// and in the final delta.server_tool_calls block.
+type serverToolCall struct {
+	ID      string                      `json:"id"`
+	Type    string                      `json:"type"` // deepseek_web_search
+	Kind    string                      `json:"kind"` // search | deep_search | ...
+	Action  serverToolAction            `json:"action"`
+	Status  string                      `json:"status"`
+	Sources []provider.ServerToolSource `json:"sources,omitempty"`
+	Page    *provider.ServerToolPage    `json:"page,omitempty"`
+	Error   *serverToolError            `json:"error,omitempty"`
+}
+
+type serverToolAction struct {
+	Type    string   `json:"type"` // search | open_page | find_in_page
+	Queries []string `json:"queries,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	Pattern string   `json:"pattern,omitempty"`
+}
+
+type serverToolError struct {
+	Code string `json:"code"`
+}
+
+// toProviderStep converts a wire call + status into the provider event.
+func toProviderStep(call serverToolCall, status string) provider.ServerToolStep {
+	step := provider.ServerToolStep{
+		ID:      call.ID,
+		Kind:    call.Kind,
+		Action:  call.Action.Type,
+		Queries: call.Action.Queries,
+		URL:     call.Action.URL,
+		Pattern: call.Action.Pattern,
+		Status:  status,
+		Sources: call.Sources,
+		Page:    call.Page,
+	}
+	if call.Error != nil {
+		step.Error = call.Error.Code
+	}
+	return step
 }
 
 // streamDelta carries the incremental fields of an assistant message.
@@ -301,6 +364,13 @@ type streamDelta struct {
 	Content          string                `json:"content,omitempty"`
 	ReasoningContent string                `json:"reasoning_content,omitempty"`
 	ToolCalls        []streamToolCallDelta `json:"tool_calls,omitempty"`
+}
+
+// serverToolStep groups the calls of one reasoning step.
+type serverToolStep struct {
+	Index            int              `json:"index"`
+	ReasoningContent string           `json:"reasoning_content"`
+	Calls            []serverToolCall `json:"calls"`
 }
 
 // streamToolCallDelta is one incremental fragment of a tool call in a stream
