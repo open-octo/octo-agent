@@ -172,8 +172,16 @@ func (cfg *replConfig) ensureSender(targetModel string, tuning senderTuning) (co
 	if !ok {
 		return config.ModelEntry{}, fmt.Errorf("cannot resolve provider for model %q", targetModel)
 	}
-	if provName == cfg.providerName && entry.BaseURL == cfg.configEntry.BaseURL && entry.Model == cfg.configEntry.Model {
-		return entry, nil // no rebuild needed
+	if provName == cfg.providerName && entry.BaseURL == cfg.configEntry.BaseURL {
+		// Only rebuild when the server-side search state actually changes:
+		// switching between models on the same endpoint keeps the prompt cache
+		// key warm, but a model that flips the deepseek_web_search declaration
+		// needs a fresh sender.
+		oldEnabled := cfg.configEntry.ServerWebSearch && config.ServerWebSearchEligible(cfg.providerName, cfg.configEntry.BaseURL, cfg.configEntry.Protocol, cfg.configEntry.Model)
+		newEnabled := entry.ServerWebSearch && config.ServerWebSearchEligible(provName, entry.BaseURL, entry.Protocol, entry.Model)
+		if oldEnabled == newEnabled {
+			return entry, nil // no rebuild needed
+		}
 	}
 	newSender, err := buildSender(provName, entry, cfg.stderr, tuning, entry.Model)
 	if err != nil {
