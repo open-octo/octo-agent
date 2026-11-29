@@ -40,6 +40,11 @@ type sessionLiveState struct {
 	textBuf     strings.Builder
 	thinkingBuf strings.Builder
 
+	// serverToolSteps accumulates this turn's server-side search steps so a
+	// late-subscribing tab can replay them alongside the text deltas. Each entry
+	// is the wire shape of one step.
+	serverToolSteps []map[string]any
+
 	// historyWatermark is how many persisted messages predate this turn
 	// (including the turn's own user message). The turn's progress is saved
 	// to disk incrementally, so without a cut-off a mid-turn history fetch
@@ -369,6 +374,17 @@ func (s *Server) replayLiveState(sessionID string, conn *wsConn) {
 		// event: a replayed write must not auto-open the artifact panel again
 		// on every refresh of a long-running turn (#2607).
 		for _, ev := range state.events {
+			stamped := make(map[string]any, len(ev)+1)
+			for k, v := range ev {
+				stamped[k] = v
+			}
+			stamped["replay"] = true
+			if b, err := json.Marshal(stamped); err == nil {
+				replay = append(replay, b)
+			}
+		}
+		// Server-side tool steps observed so far this turn.
+		for _, ev := range state.serverToolSteps {
 			stamped := make(map[string]any, len(ev)+1)
 			for k, v := range ev {
 				stamped[k] = v
@@ -2378,6 +2394,24 @@ func (w *wsStreamWriter) handleEvent(ev agent.AgentEvent) {
 		w.server.liveStateMu.Lock()
 		if ls, ok := w.server.liveStates[w.sessionID]; ok {
 			ls.thinkingBuf.WriteString(ev.Text)
+		}
+		w.server.liveStateMu.Unlock()
+
+	case agent.EventServerTool:
+		if ev.ServerTool == nil {
+			break
+		}
+		// Broadcast the step and keep it in the live buffer so a late subscriber
+		// (page refresh mid-turn) still sees the searches this turn ran.
+		evt := map[string]any{
+			"type":       "server_tool_step",
+			"session_id": w.sessionID,
+			"step":       ev.ServerTool,
+		}
+		w.hub.broadcast(w.sessionID, evt)
+		w.server.liveStateMu.Lock()
+		if ls, ok := w.server.liveStates[w.sessionID]; ok {
+			ls.serverToolSteps = append(ls.serverToolSteps, evt)
 		}
 		w.server.liveStateMu.Unlock()
 
