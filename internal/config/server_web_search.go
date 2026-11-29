@@ -14,28 +14,29 @@ const serverWebSearchHost = "api.deepseek.com"
 // serverWebSearchModel is the only model DeepSeek documents for the web tools.
 const serverWebSearchModel = "deepseek-flash"
 
-// ServerWebSearchEligible reports whether this endpoint/model pair can declare
+// ServerWebSearchEligible reports whether an endpoint/model pair can declare
 // DeepSeek's server-side search tool at all.
 //
 // Four conditions must all hold: the vendor is deepseek, the wire protocol is
 // openai chat-completions, the base URL host is api.deepseek.com (or empty, i.e.
 // the vendor default), and the model is deepseek-flash.
 //
-// This is the single place the rule lives: the sender builder, the endpoint
-// editor and `octo doctor` all call it, so a configuration that cannot work is
-// visible before a turn hits it rather than during one.
-func ServerWebSearchEligible(ep Endpoint, model string) bool {
-	if ep.Provider != "deepseek" {
+// It takes the flat fields rather than a config.Endpoint because sender
+// construction works on the projected config.ModelEntry; both shapes call this
+// one rule, so the sender builder, the endpoint editor and `octo doctor` cannot
+// drift from each other.
+func ServerWebSearchEligible(provider, baseURL, protocol, model string) bool {
+	if provider != "deepseek" {
 		return false
 	}
 	// A named vendor's protocol is pinned by the vendor registry, so an explicit
 	// non-openai value here belongs to a hand-edited entry that would never
 	// reach the chat-completions client. Refuse it rather than promise a tool
 	// the request path cannot carry.
-	if ep.Protocol != "" && ep.Protocol != "openai" {
+	if protocol != "" && protocol != "openai" {
 		return false
 	}
-	if !isServerWebSearchHost(ep.BaseURL) {
+	if !isServerWebSearchHost(baseURL) {
 		return false
 	}
 	return model == serverWebSearchModel

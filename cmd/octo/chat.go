@@ -1557,6 +1557,7 @@ func buildSender(name string, entry config.ModelEntry, stderr io.Writer, tuning 
 		APIKey:          apiKey,
 		BaseURL:         resolveBaseURL(name, entry),
 		Protocol:        conn.Protocol,
+		ServerWebSearch: config.ServerWebSearchEligible(name, entry.BaseURL, conn.Protocol, entry.Model),
 		Headers:         conn.Headers,
 		RPM:             conn.RPM,
 		MaxConcurrency:  conn.MaxConcurrency,
