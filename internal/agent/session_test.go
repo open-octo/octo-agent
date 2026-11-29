@@ -350,18 +350,25 @@ func TestSetTitle_SurvivesCompaction(t *testing.T) {
 }
 
 func TestSetTitle_BeforeSave(t *testing.T) {
-	// Setting a title on a never-saved session keeps it in memory; the first
-	// Save then persists it via the meta header (no file to append to yet).
+	// Setting a title on a never-saved session persists it immediately: a
+	// restart before the first turn must not drop it.
 	setTempHome(t)
 	s := NewSession("m", "")
 	if err := s.SetTitle("early"); err != nil {
 		t.Fatal(err)
 	}
+	got, err := LoadSession(s.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after SetTitle with no Save: %v", err)
+	}
+	if got.Title != "early" {
+		t.Errorf("Title after reload = %q, want %q", got.Title, "early")
+	}
 	s.Messages = []Message{NewUserMessage("hi")}
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LoadSession(s.ID)
+	got, err = LoadSession(s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -975,23 +982,40 @@ func TestSetModelConfig_SurvivesRewrite(t *testing.T) {
 }
 
 func TestSetModelConfig_BeforeSave(t *testing.T) {
-	// Binding before the first Save just rides the meta header.
+	// Binding before the first Save must reach the disk right away. Carrying it
+	// in memory only loses the binding when the process restarts before the
+	// first turn, and the session then silently runs on the default endpoint
+	// (a different vendor, when the pick was another endpoint).
 	setTempHome(t)
 
 	s := NewSession("m", "")
 	if err := s.SetModelConfig("kimi", "kimi-k2.6"); err != nil {
 		t.Fatal(err)
 	}
+
+	// Reload WITHOUT saving anything: the binding has to already be there.
+	got, err := LoadSession(s.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after SetModelConfig with no Save: %v", err)
+	}
+	if got.ModelConfig != "kimi" || got.Model != "kimi-k2.6" {
+		t.Errorf("loaded = (%q, %q), want (kimi, kimi-k2.6)", got.ModelConfig, got.Model)
+	}
+
+	// The first turn's Save keeps the binding and adds the messages.
 	s.Messages = []Message{NewUserMessage("ping")}
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LoadSession(s.ID)
+	got, err = LoadSession(s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.ModelConfig != "kimi" || got.Model != "kimi-k2.6" {
-		t.Errorf("loaded = (%q, %q), want (kimi, kimi-k2.6)", got.ModelConfig, got.Model)
+		t.Errorf("after Save = (%q, %q), want (kimi, kimi-k2.6)", got.ModelConfig, got.Model)
+	}
+	if len(got.Messages) != 1 {
+		t.Errorf("Messages len = %d, want 1", len(got.Messages))
 	}
 }
 
@@ -1060,18 +1084,27 @@ func TestSetWorkingDir_SurvivesRewrite(t *testing.T) {
 }
 
 func TestSetWorkingDir_BeforeSave(t *testing.T) {
-	// A working dir set before the first Save just rides the meta header.
+	// A working dir set before the first Save must reach the disk immediately:
+	// a restart before the first turn must not reset the session to the default
+	// workspace.
 	setTempHome(t)
 
 	s := NewSession("m", "")
 	if err := s.SetWorkingDir("/tmp/repo-a"); err != nil {
 		t.Fatal(err)
 	}
+	got, err := LoadSession(s.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after SetWorkingDir with no Save: %v", err)
+	}
+	if got.WorkingDir != "/tmp/repo-a" {
+		t.Errorf("WorkingDir after reload = %q, want /tmp/repo-a", got.WorkingDir)
+	}
 	s.Messages = []Message{NewUserMessage("ping")}
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LoadSession(s.ID)
+	got, err = LoadSession(s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1119,18 +1152,26 @@ func TestSetAgentID_AppendsAndReloads(t *testing.T) {
 }
 
 func TestSetAgentID_BeforeSave(t *testing.T) {
-	// An agent id set before the first Save just rides the meta header.
+	// An agent id set before the first Save must reach the disk immediately: a
+	// restart before the first turn must not silently drop the profile.
 	setTempHome(t)
 
 	s := NewSession("m", "")
 	if err := s.SetAgentID("copywriter"); err != nil {
 		t.Fatal(err)
 	}
+	got, err := LoadSession(s.ID)
+	if err != nil {
+		t.Fatalf("LoadSession after SetAgentID with no Save: %v", err)
+	}
+	if got.AgentID != "copywriter" {
+		t.Errorf("AgentID after reload = %q, want copywriter", got.AgentID)
+	}
 	s.Messages = []Message{NewUserMessage("ping")}
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LoadSession(s.ID)
+	got, err = LoadSession(s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

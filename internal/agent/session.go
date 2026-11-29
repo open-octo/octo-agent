@@ -815,20 +815,37 @@ func (s *Session) appendDelta() error {
 	return nil
 }
 
+// persistMetaBeforeFirstSave writes the session's meta header immediately when
+// nothing has been saved yet, so a setting made before the session's first turn
+// survives a restart. It reports whether it handled persistence; callers fall
+// through to their append path when it did not.
+//
+// persisted == 0 means no MESSAGES on disk, not no file: a fresh session saved
+// before its first turn is a meta-only transcript. Carrying a value only in
+// memory until the next Save loses it when the process restarts in between —
+// a model binding silently falls back to another endpoint, a strict permission
+// mode comes back interactive, a working directory and agent profile reset.
+func (s *Session) persistMetaBeforeFirstSave() (bool, error) {
+	if s.persisted > 0 {
+		return false, nil
+	}
+	return true, s.rewriteAll()
+}
+
 // SetTitle records a short human-readable title for the session. It updates the
 // in-memory field and, if the transcript already exists on disk, appends a title
 // record so the title survives without rewriting the file. A fresh session whose
-// file isn't written yet just carries the title until the first Save folds it
-// into the meta header. Calling with an empty or unchanged title is a no-op.
+// file isn't written yet gets a meta-only transcript right away, so the title
+// is not lost if the process restarts before the first turn. Calling with an
+// empty or unchanged title is a no-op.
 func (s *Session) SetTitle(title string) error {
 	title = strings.TrimSpace(title)
 	if title == "" || title == s.Title {
 		return nil
 	}
 	s.Title = title
-	if s.persisted == 0 {
-		// Nothing on disk yet; the next Save writes the title via metaRecord.
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		// The file ends in an incomplete tail (crash mid-append) or its prefix
@@ -871,19 +888,8 @@ func (s *Session) SetModelConfig(name, model string) error {
 	if model != "" {
 		s.Model = model
 	}
-	if s.persisted == 0 {
-		// persisted == 0 means no MESSAGES on disk, not no file: a fresh
-		// session saved before its first turn is a meta-only transcript, and
-		// a load-modify-discard caller (the model-switch handler) would lose
-		// the binding if we waited for "the next Save" on an object about to
-		// be thrown away. Rewrite the existing file; a session with no file
-		// yet just carries the binding until its first Save.
-		if path, perr := s.SavePath(); perr == nil {
-			if _, statErr := os.Stat(path); statErr == nil {
-				return s.rewriteAll()
-			}
-		}
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		// Stale or truncated on-disk prefix — fold into a full rewrite, same
@@ -909,24 +915,16 @@ func (s *Session) SetModelConfig(name, model string) error {
 // SetWorkingDir records the session's working directory. Same persistence
 // mechanics as SetModelConfig: append a record when the transcript is already
 // on disk so the change survives without rewriting the file, rewrite when the
-// on-disk prefix is stale, and carry the value in memory for a not-yet-saved
-// session until its first Save folds it into the meta header. Setting the dir
-// already in place is a no-op.
+// on-disk prefix is stale, and write a meta-only transcript when nothing is
+// saved yet so the value survives a restart before the first turn. Setting the
+// dir already in place is a no-op.
 func (s *Session) SetWorkingDir(dir string) error {
 	if dir == s.WorkingDir {
 		return nil
 	}
 	s.WorkingDir = dir
-	if s.persisted == 0 {
-		// See SetModelConfig: a meta-only transcript must be rewritten now, since
-		// the load-modify-discard handler won't get a "next Save"; a session with
-		// no file yet just carries the value until its first Save.
-		if path, perr := s.SavePath(); perr == nil {
-			if _, statErr := os.Stat(path); statErr == nil {
-				return s.rewriteAll()
-			}
-		}
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		return s.rewriteAll()
@@ -953,24 +951,16 @@ func (s *Session) SetWorkingDir(dir string) error {
 // the session once a turn has run against it. Same persistence mechanics as
 // SetWorkingDir: append a record when the transcript is already on disk so
 // the change survives without rewriting the file, rewrite when the on-disk
-// prefix is stale, and carry the value in memory for a not-yet-saved session
-// until its first Save folds it into the meta header. Setting the id already
+// prefix is stale, and write a meta-only transcript when nothing is saved yet
+// so the value survives a restart before the first turn. Setting the id already
 // in place is a no-op.
 func (s *Session) SetAgentID(id string) error {
 	if id == s.AgentID {
 		return nil
 	}
 	s.AgentID = id
-	if s.persisted == 0 {
-		// See SetWorkingDir: a meta-only transcript must be rewritten now, since
-		// the load-modify-discard handler won't get a "next Save"; a session with
-		// no file yet just carries the value until its first Save.
-		if path, perr := s.SavePath(); perr == nil {
-			if _, statErr := os.Stat(path); statErr == nil {
-				return s.rewriteAll()
-			}
-		}
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		return s.rewriteAll()
@@ -994,24 +984,16 @@ func (s *Session) SetAgentID(id string) error {
 // SetPermissionMode records the session's own permission mode. Same
 // persistence mechanics as SetWorkingDir: append a record when the
 // transcript is already on disk so the change survives without rewriting
-// the file, rewrite when the on-disk prefix is stale, and carry the value
-// in memory for a not-yet-saved session until its first Save folds it into
-// the meta header. Setting the mode already in place is a no-op.
+// the file, rewrite when the on-disk prefix is stale, and write a meta-only
+// transcript when nothing is saved yet so the value survives a restart before
+// the first turn. Setting the mode already in place is a no-op.
 func (s *Session) SetPermissionMode(mode string) error {
 	if mode == s.PermissionMode {
 		return nil
 	}
 	s.PermissionMode = mode
-	if s.persisted == 0 {
-		// See SetWorkingDir: a meta-only transcript must be rewritten now, since
-		// the load-modify-discard handler won't get a "next Save"; a session with
-		// no file yet just carries the value until its first Save.
-		if path, perr := s.SavePath(); perr == nil {
-			if _, statErr := os.Stat(path); statErr == nil {
-				return s.rewriteAll()
-			}
-		}
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		return s.rewriteAll()
@@ -1056,16 +1038,8 @@ func (s *Session) SetComposedSystem(system, lean, model, cwd, sourceDirs string)
 	}
 	s.ComposedSystem, s.ComposedLeanSystem, s.ComposedForModel = system, lean, model
 	s.ComposedForCWD, s.ComposedForSourceDirs = cwd, sourceDirs
-	if s.persisted == 0 {
-		// See SetWorkingDir: a meta-only transcript must be rewritten now, since
-		// the load-modify-discard handler won't get a "next Save"; a session with
-		// no file yet just carries the value until its first Save.
-		if path, perr := s.SavePath(); perr == nil {
-			if _, statErr := os.Stat(path); statErr == nil {
-				return s.rewriteAll()
-			}
-		}
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		return s.rewriteAll()
@@ -1112,13 +1086,8 @@ func (s *Session) ClearComposedSystem() error {
 	}
 	s.ComposedSystem, s.ComposedLeanSystem, s.ComposedForModel = "", "", ""
 	s.ComposedForCWD, s.ComposedForSourceDirs = "", ""
-	if s.persisted == 0 {
-		if path, perr := s.SavePath(); perr == nil {
-			if _, statErr := os.Stat(path); statErr == nil {
-				return s.rewriteAll()
-			}
-		}
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		return s.rewriteAll()
@@ -1148,15 +1117,8 @@ func (s *Session) SetLastContextTokens(n int) error {
 		return nil
 	}
 	s.LastContextTokens = n
-	if s.persisted == 0 {
-		// See SetPermissionMode: a meta-only transcript must be rewritten now; a
-		// session with no file yet just carries the value until its first Save.
-		if path, perr := s.SavePath(); perr == nil {
-			if _, statErr := os.Stat(path); statErr == nil {
-				return s.rewriteAll()
-			}
-		}
-		return nil
+	if done, err := s.persistMetaBeforeFirstSave(); done {
+		return err
 	}
 	if s.forceRewrite {
 		return s.rewriteAll()

@@ -43,6 +43,11 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 	// reported. The final delta.server_tool_calls block repeats every call, so
 	// without this the UI would see each completed step twice.
 	completedCalls := map[string]bool{}
+	// startedCalls keeps each call's call_started payload. DeepSeek's
+	// call_completed carries only the id, status and results — action, kind and
+	// the queries/URL arrive on call_started alone — so the completion has to be
+	// merged onto it or the finished step loses its label.
+	startedCalls := map[string]serverToolCall{}
 	if req.Model == "" {
 		return provider.Response{}, errors.New("openai: req.Model is required")
 	}
@@ -207,13 +212,20 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 			ev := choice.ServerToolEvent
 			switch ev.Type {
 			case "call_started":
+				if ev.Call.ID != "" {
+					startedCalls[ev.Call.ID] = ev.Call
+				}
 				onServerTool(toProviderStep(ev.Call, "started"))
 			case "call_completed":
 				status := ev.Call.Status
 				if status == "" {
 					status = "completed"
 				}
-				onServerTool(toProviderStep(ev.Call, status))
+				// call_completed is a delta, not a full call: overlay it onto the
+				// call_started payload so the finished step keeps its action and
+				// queries/URL.
+				call := mergeServerToolCall(startedCalls[ev.Call.ID], ev.Call)
+				onServerTool(toProviderStep(call, status))
 				completedCalls[ev.Call.ID] = true
 				// Server-side search bypasses octo's permission gate, so every
 				// completed call gets an audit line: model, action, kind, queries
@@ -221,13 +233,13 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 				// never logged.
 				slog.Info("server tool step",
 					"model", req.Model,
-					"action", ev.Call.Action.Type,
-					"kind", ev.Call.Kind,
-					"queries", ev.Call.Action.Queries,
-					"url", ev.Call.Action.URL,
-					"results", len(ev.Call.Sources),
+					"action", call.Action.Type,
+					"kind", call.Kind,
+					"queries", call.Action.Queries,
+					"url", call.Action.URL,
+					"results", len(call.Sources),
 					"status", status,
-					"error", ev.Call.Error,
+					"error", call.Error,
 				)
 			}
 		}
