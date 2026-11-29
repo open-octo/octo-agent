@@ -12,6 +12,14 @@
 set -eu
 
 app_bundle="$HOME/Applications/Octo.app"
+app_executable="$app_bundle/Contents/MacOS/octo-desktop"
+# PackageKit can otherwise report success after relocating the payload to a
+# stale copy with the same bundle identifier. Never hide that outcome.
+if [ ! -x "$app_executable" ]; then
+  echo "octo postinstall: expected app executable missing at $app_executable" >&2
+  echo "octo postinstall: see /var/log/install.log for payload or relocation errors" >&2
+  exit 1
+fi
 res="$app_bundle/Contents/Resources"
 # Kept byte-identical to octoInstallerMarker in cmd/octo-desktop/octo_cli.go: the
 # app writes the PATH line, this uninstaller strips it.

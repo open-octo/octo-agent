@@ -90,6 +90,28 @@ jobs:
               ;;
           esac
 
+      - name: Verify Installer cannot relocate Octo.app
+        run: |
+          package_info=expanded/octo-component.pkg/PackageInfo
+          # A same-identifier test or backup bundle elsewhere in the user's home
+          # must never capture the payload while Installer reports success.
+          if sed -n '/<relocate>/,/<\/relocate>/p' "$package_info" | grep -q '<bundle '; then
+            echo "PackageKit may relocate Octo.app to another copy of the bundle:"
+            sed -n '/<relocate>/,/<\/relocate>/p' "$package_info"
+            exit 1
+          fi
+
+      - name: Fail postinstall when the app payload is missing
+        run: |
+          fake="$RUNNER_TEMP/missing-app-home"
+          mkdir -p "$fake"
+          if output=$(HOME="$fake" expanded/octo-component.pkg/Scripts/postinstall 2>&1); then
+            echo "postinstall succeeded without $fake/Applications/Octo.app"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -q 'expected app executable missing'
+
       - name: Run preinstall + postinstall against a scratch HOME
         run: |
           fake="$RUNNER_TEMP/fake-home"

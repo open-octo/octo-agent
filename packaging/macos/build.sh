@@ -2,9 +2,9 @@
 # octo-setup.pkg — per-user macOS installer for the Octo desktop app.
 #
 # Installs Octo.app (a self-contained bundle: the desktop GUI + the octo CLI +
-# uv, see scripts/package-desktop-macos.sh) into ~/Applications, puts the octo
-# CLI on PATH, and opens the app. Per-user (no root/admin) is deliberate and
-# mirrors packaging/windows/octo.iss.
+# uv, see scripts/package-desktop-macos.sh) into ~/Applications and opens the
+# app. The app puts the bundled CLI on PATH on first launch. Per-user (no
+# root/admin) is deliberate and mirrors packaging/windows/octo.iss.
 #
 # This replaces the old "install the CLI + autostart `octo serve -d` + open the
 # browser dashboard" flow — the desktop app is that UI now, natively.
@@ -41,8 +41,11 @@ payload="$work/payload/Applications"
 mkdir -p "$payload"
 cp -R "$repo_root/Octo.app" "$payload/Octo.app"
 
+# Explicitly disable bundle relocation: Installer must not follow a same-ID
+# test/backup copy elsewhere in the user's home and miss the destination above.
 pkgbuild \
   --root "$payload" \
+  --component-plist "$script_dir/components.plist" \
   --scripts "$script_dir/scripts" \
   --identifier dev.octo-agent.octo \
   --version "$AppVersion" \

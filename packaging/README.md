@@ -66,10 +66,9 @@ self-host guide's "Running in Docker" section for volumes and upgrades.
 
 The double-click `octo-setup.pkg` is built from [`macos/`](macos/) by the
 release workflow (`macos/build.sh` drives `pkgbuild` + `productbuild`). It
-installs to `~/Library/Application Support/octo` and writes its own
-`~/Library/LaunchAgents/dev.octo-agent.serve.plist` — if you already set up
-the manual launchd template above under the same label, the installer
-overwrites it. See the README's Install section.
+installs the desktop app to `~/Applications/Octo.app` and opens it. The app
+embeds the server and puts the bundled CLI on `PATH` on first launch; the
+installer does not register a LaunchAgent. See the README's Install section.
 
 ## Windows installer
 
