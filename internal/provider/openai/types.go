@@ -334,6 +334,28 @@ type serverToolError struct {
 	Code string `json:"code"`
 }
 
+// mergeServerToolCall fills in what a call_completed event omits. DeepSeek
+// sends call_started with the full call (kind, action, queries/url/pattern) and
+// call_completed with only what changed — id, status, and the results (sources
+// or page). Overlaying the completion onto the started call keeps the finished
+// step's label and lets the audit line name what actually ran.
+func mergeServerToolCall(started, completed serverToolCall) serverToolCall {
+	merged := completed
+	if merged.ID == "" {
+		merged.ID = started.ID
+	}
+	if merged.Type == "" {
+		merged.Type = started.Type
+	}
+	if merged.Kind == "" {
+		merged.Kind = started.Kind
+	}
+	if merged.Action.Type == "" {
+		merged.Action = started.Action
+	}
+	return merged
+}
+
 // toProviderStep converts a wire call + status into the provider event.
 func toProviderStep(call serverToolCall, status string) provider.ServerToolStep {
 	step := provider.ServerToolStep{

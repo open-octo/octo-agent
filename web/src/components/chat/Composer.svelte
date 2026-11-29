@@ -16,6 +16,7 @@
   import { parkDraft, takeDraft, patchParkedAttachments, type Attachment } from '../../lib/composerDrafts'
   import { compressImage } from '../../lib/imageCompress'
   import { goalChip as goalChipText } from '../../lib/goalChip'
+  import { resolveModelName } from '../../lib/modelLabel'
   import FolderPickerModal from '../overlays/FolderPickerModal.svelte'
   import ProjectModal from '../overlays/ProjectModal.svelte'
   import type { McpServerDetail, McpTool, SessionGroup } from '../../lib/types'
@@ -575,10 +576,32 @@
   // view names it instead of showing a dash.
   let defaultModelName = $state('')
   let modelName = $derived(
-    $chatModel[sid] || currentSession?.model || currentSession?.model_id
-    || ($pendingModel ? $pendingModel.split('::').pop() : '')
-    || defaultModelName || '—',
+    resolveModelName({
+      serverModel: currentSession?.model,
+      serverModelId: currentSession?.model_id,
+      cached: $chatModel[sid],
+      pending: $pendingModel,
+      fallback: defaultModelName,
+    }),
   )
+  // Drop a cached pick the server contradicts. pickModel writes it for the
+  // instant before the sessions array refreshes, but the value must not
+  // survive a server record that says otherwise (e.g. the binding was lost
+  // and the session fell back to the default endpoint). The `undefined` guard
+  // is what stops it from re-running: once the entry is gone there is nothing
+  // left to compare, and a store write always notifies even for the same
+  // object.
+  $effect(() => {
+    const serverModel = currentSession?.model
+    const cached = $chatModel[sid]
+    if (!sid || !serverModel || cached === undefined || cached === serverModel) return
+    chatModel.update(mx => {
+      if (!(sid in mx)) return mx
+      const next = { ...mx }
+      delete next[sid]
+      return next
+    })
+  })
   // A pending pick belongs to the blank new-chat view only. Once a session is
   // active (auto-created — which consumed it — or picked/created any other
   // way), drop any leftover so it can't leak into a later blank view.
