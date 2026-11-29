@@ -902,6 +902,8 @@ export const en: Record<string, string> = {
   "settings.endpoints.form.name": "Display name (optional)",
   "settings.endpoints.form.key_keep": "Leave blank to keep the stored key",
   "settings.endpoints.form.initial_model": "Initial model",
+  "settings.endpoints.form.server_web_search": "Server-side web search",
+  "settings.endpoints.form.server_web_search_hint": "Let DeepSeek search the web itself (deepseek-flash only). Replaces the local web_search tool.",
 
   // Mobile shell (web/src/mobile)
   "m.tab_sessions": "Sessions",
@@ -1946,6 +1948,8 @@ export const zh: Record<string, string> = {
   "settings.endpoints.form.name": "显示名称（可选）",
   "settings.endpoints.form.key_keep": "留空则保持已存密钥",
   "settings.endpoints.form.initial_model": "初始模型",
+  "settings.endpoints.form.server_web_search": "服务端联网搜索",
+  "settings.endpoints.form.server_web_search_hint": "让 DeepSeek 自己搜索（仅 deepseek-flash）。开启后不再使用本地 web_search 工具。",
 
   // Mobile shell (web/src/mobile)
   "m.tab_sessions": "会话",

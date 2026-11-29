@@ -1139,6 +1139,7 @@ export interface EndpointConfig {
   // before the stored key, so it is the key in effect.
   api_key_env?: string
   headers?: Record<string, string>
+  server_web_search?: boolean
   models: EndpointModel[]
 }
 export interface EndpointsResponse {
@@ -1175,6 +1176,7 @@ export interface EndpointConfigInput {
   api_key?: string
   protocol?: string
   headers?: Record<string, string>
+  server_web_search?: boolean
   models?: EndpointModelInput[]
 }
 
@@ -1211,6 +1213,7 @@ export interface EndpointUpdateInput {
   // wholesale. Unlike the string fields above, an empty object is NOT the
   // same as "unchanged" — see EndpointsSection.svelte's submitForm.
   headers?: Record<string, string>
+  server_web_search?: boolean
 }
 
 export async function updateEndpoint(id: string, req: EndpointUpdateInput): Promise<EndpointMutationResult> {

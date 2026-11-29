@@ -18,7 +18,7 @@ func TestServerToolStep_BroadcastAndReplay(t *testing.T) {
 	step := &agent.ServerToolStep{
 		ID: "srv1", Kind: "search", Action: "search",
 		Queries: []string{"DeepSeek V4.1"},
-		Status: "completed",
+		Status:  "completed",
 		Sources: []agent.ServerToolSource{{
 			Title: "Example", URL: "https://example.com/news",
 			Snippet: "news", SiteName: "Example News",
