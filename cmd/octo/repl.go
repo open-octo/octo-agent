@@ -657,6 +657,31 @@ func replToolEventHandler(stdout, chrome io.Writer, plain bool) func(agent.Agent
 			}
 			fmt.Fprintf(chrome, "↳ %s ✗ (%s) — %s\n", ev.ToolName, elapsed, truncate1Line(ev.Err))
 
+		case agent.EventServerTool:
+			// Server-side search step (deepseek_web_search). One line per step:
+			// the action + query/url, and the result count once it completes.
+			if ev.ServerTool == nil {
+				break
+			}
+			if inputDots > 0 {
+				fmt.Fprintln(chrome)
+				inputDots = 0
+			} else if prevWasText {
+				fmt.Fprintln(chrome)
+				prevWasText = false
+			}
+			step := ev.ServerTool
+			label := serverToolLabel(step)
+			if step.Status == "started" {
+				fmt.Fprintf(chrome, "↳ %s\n", label)
+			} else {
+				if n := len(step.Sources); n > 0 {
+					fmt.Fprintf(chrome, "↳ %s ✓ (%d results)\n", label, n)
+				} else {
+					fmt.Fprintf(chrome, "↳ %s ✓\n", label)
+				}
+			}
+
 			// EventTurnDone is silent — the trailing newline emitted by the
 			// REPL loop after RunStream returns serves as the turn boundary.
 		}
@@ -667,6 +692,32 @@ func replToolEventHandler(stdout, chrome io.Writer, plain bool) func(agent.Agent
 // reasonably-sized terminal without wrapping. The exact value isn't
 // load-bearing — pick something visually pleasant.
 const inputDotsCap = 40
+
+// serverToolLabel renders one server-side search step as a short line.
+func serverToolLabel(step *agent.ServerToolStep) string {
+	switch step.Action {
+	case "search":
+		if len(step.Queries) > 0 {
+			return fmt.Sprintf("Search: %s", strings.Join(step.Queries, ", "))
+		}
+		return "Search…"
+	case "open_page":
+		if step.URL != "" {
+			return fmt.Sprintf("Open %s", step.URL)
+		}
+		return "Open page…"
+	case "find_in_page":
+		if step.URL != "" && step.Pattern != "" {
+			return fmt.Sprintf("Find %q in %s", step.Pattern, step.URL)
+		}
+		if step.URL != "" {
+			return fmt.Sprintf("Find in %s", step.URL)
+		}
+		return "Find in page…"
+	default:
+		return step.Action
+	}
+}
 
 // summariseInput renders a short single-line description of the tool's input
 // for inline display. Keys are sorted so the line is stable; long values are
