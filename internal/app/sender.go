@@ -343,6 +343,7 @@ func (s sender) SendMessages(ctx context.Context, model, system string, msgs []a
 		CacheKey:        s.cacheKey,
 		ThinkingBudget:  s.thinkingBudget,
 		ReasoningEffort: s.reasoningEffort,
+		OnServerTool:    serverToolSink(ctx),
 	})
 	if err != nil {
 		return agent.Reply{}, err
@@ -372,11 +373,13 @@ func (s sender) StreamMessages(
 		CacheKey:        s.cacheKey,
 		ThinkingBudget:  s.thinkingBudget,
 		ReasoningEffort: s.reasoningEffort,
+		OnServerTool:    serverToolSink(ctx),
 	}
 	if sp, ok := s.p.(provider.StreamingProvider); ok {
 		resp, err := sp.SendStream(ctx, req, provider.StreamCallbacks{
-			OnText:     onChunk,
-			OnThinking: s.reasoningSink(onThinking),
+			OnText:       onChunk,
+			OnThinking:   s.reasoningSink(onThinking),
+			OnServerTool: serverToolSink(ctx),
 		})
 		if err != nil {
 			return agent.Reply{}, err
@@ -444,12 +447,14 @@ func (s sender) StreamMessagesWithTools(
 		Tools:           toolDefs,
 		ThinkingBudget:  s.thinkingBudget,
 		ReasoningEffort: s.reasoningEffort,
+		OnServerTool:    serverToolSink(ctx),
 	}
 	if sp, ok := s.p.(provider.StreamingProvider); ok {
 		resp, err := sp.SendStream(ctx, req, provider.StreamCallbacks{
-			OnText:      onChunk,
-			OnToolDelta: onToolDelta,
-			OnThinking:  s.reasoningSink(onThinking),
+			OnText:       onChunk,
+			OnToolDelta:  onToolDelta,
+			OnThinking:   s.reasoningSink(onThinking),
+			OnServerTool: serverToolSink(ctx),
 		})
 		if err != nil {
 			return agent.Reply{}, err
@@ -466,6 +471,50 @@ func (s sender) StreamMessagesWithTools(
 		onChunk(resp.Content)
 	}
 	return replyFromResponse(resp), nil
+}
+
+// serverToolSink reads the per-turn sink the agent stamped into ctx and adapts
+// it to the provider's callback type.
+func serverToolSink(ctx context.Context) func(provider.ServerToolStep) {
+	fn := agent.ServerToolSinkFrom(ctx)
+	if fn == nil {
+		return nil
+	}
+	return func(step provider.ServerToolStep) {
+		fn(agent.ServerToolStep{
+			ID:      step.ID,
+			Kind:    step.Kind,
+			Action:  step.Action,
+			Queries: step.Queries,
+			URL:     step.URL,
+			Pattern: step.Pattern,
+			Status:  step.Status,
+			Error:   step.Error,
+			Sources: convertServerToolSources(step.Sources),
+			Page:    convertServerToolPage(step.Page),
+		})
+	}
+}
+
+func convertServerToolSources(in []provider.ServerToolSource) []agent.ServerToolSource {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]agent.ServerToolSource, len(in))
+	for i, s := range in {
+		out[i] = agent.ServerToolSource{
+			Title: s.Title, URL: s.URL, Snippet: s.Snippet,
+			SiteName: s.SiteName, Published: s.Published,
+		}
+	}
+	return out
+}
+
+func convertServerToolPage(in *provider.ServerToolPage) *agent.ServerToolPage {
+	if in == nil {
+		return nil
+	}
+	return &agent.ServerToolPage{URL: in.URL, Title: in.Title, Published: in.Published}
 }
 
 func replyFromResponse(resp provider.Response) agent.Reply {
