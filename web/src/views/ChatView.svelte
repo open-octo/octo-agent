@@ -32,6 +32,7 @@
     chatShowReasoning,
     chatSuggestion,
     chatThinking,
+    chatServerToolSteps,
     chatSubAgents,
     chatWorkflows,
     applyWorkflowEvent,
@@ -94,6 +95,7 @@
   import DOMPurify from 'dompurify'
   import ToolGroup from '../components/chat/ToolGroup.svelte'
   import SubAgentsCard from '../components/chat/SubAgentsCard.svelte'
+  import ServerToolCard from '../components/chat/ServerToolCard.svelte'
   import WorkflowsCard from '../components/chat/WorkflowsCard.svelte'
   import BackgroundProcesses from '../components/chat/BackgroundProcesses.svelte'
   import Composer from '../components/chat/Composer.svelte'
@@ -124,6 +126,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
   let todos       = $derived($chatTodos[$activeSessionId ?? ''] ?? [])
   let suggestion  = $derived($chatSuggestion[$activeSessionId ?? ''] ?? '')
   let thinking    = $derived($chatThinking[$activeSessionId ?? ''] ?? '')
+  let serverSteps = $derived($chatServerToolSteps[$activeSessionId ?? ''] ?? [])
   let subAgents   = $derived($chatSubAgents[$activeSessionId ?? ''] ?? [])
   let workflows   = $derived($chatWorkflows[$activeSessionId ?? ''] ?? [])
   let currentSession = $derived($sessions.find(s => s.id === $activeSessionId) ?? null)
@@ -547,6 +550,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
     chatStreaming.update(s => ({ ...s, [sid]: false }))
     chatProgress.update(p => ({ ...p, [sid]: null }))
     chatThinking.update(t => ({ ...t, [sid]: '' }))
+    chatServerToolSteps.update(s => ({ ...s, [sid]: [] }))
     chatTurnStart.update(m => { const n = { ...m }; delete n[sid]; return n })
     if (keepRunningSubAgents) clearDoneSubAgents(sid)
     else resetSubAgents(sid)
@@ -807,6 +811,22 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
         streaming: false,
         tools: [],
         todos: [],
+      })
+    }))
+
+    // Server-side search steps (deepseek_web_search). Each step starts with
+    // call_started and completes with call_completed; render them as they land
+    // so a long deep-search turn never looks frozen.
+    cleanups.push(ws.on('server_tool_step', (ev) => {
+      if ((ev as any).session_id && (ev as any).session_id !== sid) return
+      const step = (ev as any).step
+      if (!step?.id) return
+      chatServerToolSteps.update(m => {
+        const arr = [...(m[sid] || [])]
+        const idx = arr.findIndex((s: any) => s.id === step.id)
+        if (idx >= 0) arr[idx] = step
+        else arr.push(step)
+        return { ...m, [sid]: arr }
       })
     }))
 
@@ -2513,6 +2533,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
     turnError = null
     clearDoneSubAgents(sid)
     chatThinking.update(tt => ({ ...tt, [sid]: '' }))
+    chatServerToolSteps.update(s => ({ ...s, [sid]: [] }))
     chatSuggestion.update(s => ({ ...s, [sid]: '' }))
   }
 
@@ -3252,6 +3273,16 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
             <div class="msg-agent fadein" out:fade|global={{ duration: 250 }}>
               <div class="agent-content">
                 <SubAgentsCard agents={subAgents} elapsed={subAgentsElapsed} />
+              </div>
+            </div>
+          {/if}
+
+          <!-- Server-side search steps (deepseek_web_search). Rendered as they
+               arrive so a deep-search turn never looks frozen. -->
+          {#if serverSteps.length > 0}
+            <div class="msg-agent fadein">
+              <div class="agent-content">
+                <ServerToolCard steps={serverSteps} />
               </div>
             </div>
           {/if}

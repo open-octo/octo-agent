@@ -1029,6 +1029,16 @@ func (a *Agent) RunStream(
 		handler(AgentEvent{Kind: EventThinkingDelta, Text: delta})
 	}
 
+	// Server-side tool steps are stamped into ctx so the sender adapter can
+	// forward them to the provider's OnServerTool without changing the Sender
+	// interface. Steps are capped in size: upstream-controlled search results
+	// must not bloat the event stream or the replay buffer.
+	if handler != nil {
+		ctx = WithServerToolSink(ctx, func(step ServerToolStep) {
+			handler(AgentEvent{Kind: EventServerTool, ServerTool: capServerToolStep(&step)})
+		})
+	}
+
 	// No tools → plain TurnStream with the event-adapting onChunk. The
 	// terminal EventTurnDone is fired here so the caller's contract is
 	// identical regardless of whether tools were used.

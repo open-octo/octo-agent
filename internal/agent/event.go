@@ -16,6 +16,11 @@ const (
 	// dimmed and distinct from the answer. It is NOT part of Reply.Content.
 	EventThinkingDelta EventKind = "thinking_delta"
 
+	// EventServerTool fires per server-side tool step (e.g. DeepSeek's
+	// deepseek_web_search). The service executes these, so this is observability
+	// only: no ToolExecutor is involved and nothing is dispatched.
+	EventServerTool EventKind = "server_tool"
+
 	// EventToolInputDelta fires zero or more times while the LLM is
 	// streaming a tool_use block's input arguments (e.g. write_file's
 	// content field). ToolID / ToolName identify the call; InputDelta is
@@ -139,6 +144,7 @@ const EventToolOutputCap = 8 * 1024
 //   - EventCompactDone:     Compact (BeforeTokens, AfterTokens, FoldedMsgs)
 //   - EventGoalUpdated:     Goal
 //   - EventImageDescribing: ImageName, ImageIndex, ImageTotal, ImageStatus, Err (on "failed")
+//   - EventServerTool:      ServerTool
 //
 // JSON tags are included so the WS transport (M8 web server) can marshal
 // events directly without an intermediate type.
@@ -161,6 +167,9 @@ type AgentEvent struct {
 	Messages []string      `json:"messages,omitempty"`
 	Compact  *CompactStats `json:"compact,omitempty"`
 	Goal     *Goal         `json:"goal,omitempty"`
+
+	// ServerTool carries one server-side tool step (EventServerTool).
+	ServerTool *ServerToolStep `json:"server_tool,omitempty"`
 
 	// Steer carries the full inbox items behind an EventSteerInjected —
 	// including attachment blocks — for handlers that render more than the

@@ -29,6 +29,7 @@ import {
   chatMessages,
   chatStreaming,
   chatThinking,
+  chatServerToolSteps,
   chatProgress,
   chatTodos,
   chatPermMode,
@@ -257,6 +258,21 @@ export function wireMobileSession(sid: string): () => void {
     if (!forSid(ev)) return
     if (!(get(chatThinking)[sid] ?? '')) stopTrailingCaret(sid)
     chatThinking.update(tt => ({ ...tt, [sid]: (tt[sid] ?? '') + (ev.text ?? '') }))
+  }))
+
+  // Server-side search steps. Mobile keeps a minimal live view: append/update
+  // the same store the desktop uses so the panel can show search progress.
+  cleanups.push(ws.on('server_tool_step', (ev: any) => {
+    if (!forSid(ev)) return
+    const step = ev.step
+    if (!step?.id) return
+    chatServerToolSteps.update(m => {
+      const arr = [...(m[sid] || [])]
+      const idx = arr.findIndex((s: any) => s.id === step.id)
+      if (idx >= 0) arr[idx] = step
+      else arr.push(step)
+      return { ...m, [sid]: arr }
+    })
   }))
 
   cleanups.push(ws.on('assistant_message', (ev: any) => {
@@ -510,6 +526,7 @@ export function wireMobileSession(sid: string): () => void {
       chatStreaming.update(s => ({ ...s, [sid]: false }))
       chatProgress.update(p => ({ ...p, [sid]: null }))
       chatThinking.update(t => ({ ...t, [sid]: '' }))
+      chatServerToolSteps.update(s => ({ ...s, [sid]: [] }))
     }
   }))
 

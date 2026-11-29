@@ -262,6 +262,39 @@ func TestRunConfigFix_ReportsUnfixable(t *testing.T) {
 	}
 }
 
+func TestRunDoctor_ServerWebSearchStates(t *testing.T) {
+	doctorHome(t)
+	t.Setenv("OPENAI_API_KEY", "sk-test")
+	cfg := config.Config{
+		Endpoints: []config.Endpoint{
+			{ID: "ds-good", Provider: "deepseek", ServerWebSearch: true, Models: []config.EndpointModel{{Model: "deepseek-flash"}}},
+			{ID: "ds-bad", Provider: "deepseek", BaseURL: "https://relay.example.com", ServerWebSearch: true, Models: []config.EndpointModel{{Model: "deepseek-flash"}}},
+			{ID: "other", Provider: "openai", ServerWebSearch: true, Models: []config.EndpointModel{{Model: "gpt-4o"}}},
+		},
+		Default: "ds-good::deepseek-flash",
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runDoctor(nil, strings.NewReader(""), &stdout, &stderr)
+	out := stdout.String()
+	// The two deepseek endpoints are reported; the openai one is ignored.
+	if !strings.Contains(out, `endpoint "ds-good" model "deepseek-flash" declares server-side search`) {
+		t.Errorf("good endpoint not reported:\n%s", out)
+	}
+	if !strings.Contains(out, `endpoint "ds-bad" model "deepseek-flash" has server_web_search set but it will not take effect`) {
+		t.Errorf("bad endpoint not flagged:\n%s", out)
+	}
+	if !strings.Contains(out, `endpoint "other" model "gpt-4o" has server_web_search set but it will not take effect`) {
+		t.Errorf("non-deepseek endpoint should also be flagged:\n%s", out)
+	}
+	// The exit code is non-zero here because the relay/openai endpoints have
+	// their own problems; what matters is that the server-search lines appeared.
+	_ = code
+}
+
 func TestRunDoctor_WebSearchZeroKeyPointsAtFreeTiers(t *testing.T) {
 	doctorHome(t)
 	t.Setenv("OPENAI_API_KEY", "sk-test")

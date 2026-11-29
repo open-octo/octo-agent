@@ -43,6 +43,16 @@
   let fHeadersText = $state('')
   // Once the user touches the id field, stop regenerating it from provider.
   let fIdTouched = $state(false)
+  // Server-side search toggle (deepseek official endpoint only).
+  let fServerWebSearch = $state(false)
+
+  // Whether the current form values qualify for the server-side search toggle.
+  let canServerSearch = $derived.by(() => {
+    if (fProvider !== 'deepseek') return false
+    const b = fBaseUrl.trim()
+    if (!b) return true // vendor default = api.deepseek.com
+    try { return new URL(b).hostname === 'api.deepseek.com' } catch { return false }
+  })
 
   // ── inline add-model row (one endpoint at a time) ──
   let addingFor      = $state<string | null>(null)
@@ -347,6 +357,7 @@
     fBaseUrl = ''
     fApiKey = ''
     fProtocol = 'openai'
+    fServerWebSearch = false
     fHeadersText = ''
     fWin = ''
     fIdTouched = false
@@ -362,6 +373,7 @@
     fBaseUrl = ep.base_url ?? ''
     fApiKey = ''
     fProtocol = api.normalizeProtocol(ep.protocol)
+    fServerWebSearch = !!ep.server_web_search
     fHeadersText = ep.headers && Object.keys(ep.headers).length > 0 ? JSON.stringify(ep.headers, null, 2) : ''
     fIdTouched = true
     view = 'form'
@@ -423,6 +435,7 @@
           api_key: fApiKey || undefined,
           protocol: isCustom ? fProtocol : undefined,
           headers: parsedHeaders,
+          server_web_search: canServerSearch ? fServerWebSearch : undefined,
           models: model ? [{ model, vision: fVision, context_window: win || undefined }] : [],
         })
         // First usable endpoint on a config with no default yet — point the
@@ -450,6 +463,7 @@
         const currentCanonical = JSON.stringify(editing.headers ?? {})
         const newCanonical = JSON.stringify(parsedHeaders ?? {})
         if (newCanonical !== currentCanonical) patch.headers = parsedHeaders ?? {}
+        if (canServerSearch && fServerWebSearch !== !!editing.server_web_search) patch.server_web_search = fServerWebSearch
         if (Object.keys(patch).length > 0) await api.updateEndpoint(editing.id, patch)
       }
       await reload()
@@ -552,6 +566,16 @@
           <option value="anthropic">{$t('models.protocol.anthropic')}</option>
           <option value="openai-responses">{$t('models.protocol.openai_responses')}</option>
         </select>
+      </label>
+    {/if}
+
+    {#if canServerSearch}
+      <label class="field">
+        <span class="field-label">{$t('settings.endpoints.form.server_web_search')}</span>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={fServerWebSearch} disabled={busy} />
+          <span>{$t('settings.endpoints.form.server_web_search_hint')}</span>
+        </label>
       </label>
     {/if}
 

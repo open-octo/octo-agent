@@ -305,6 +305,9 @@ type endpointConfigJSON struct {
 	APIKeyEnv string              `json:"api_key_env,omitempty"`
 	Models    []endpointModelJSON `json:"models"`
 	Headers   map[string]string   `json:"headers,omitempty"`
+	// ServerWebSearch is the per-endpoint opt-in for DeepSeek's server-side
+	// search. The endpoint editor reads it to seed the toggle.
+	ServerWebSearch bool `json:"server_web_search,omitempty"`
 }
 
 // apiKeyEnvInEffect returns the provider's API-key env var name when that var
@@ -341,15 +344,16 @@ func (s *Server) handleGetEndpoints(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, ep := range cfg.Endpoints {
 		em := endpointConfigJSON{
-			ID:        ep.ID,
-			Name:      ep.Name,
-			Provider:  ep.Provider,
-			BaseURL:   ep.BaseURL,
-			Protocol:  ep.Protocol,
-			HasAPIKey: ep.APIKey != "",
-			APIKeyEnv: apiKeyEnvInEffect(ep.Provider),
-			Models:    make([]endpointModelJSON, 0, len(ep.Models)),
-			Headers:   ep.Headers,
+			ID:              ep.ID,
+			Name:            ep.Name,
+			Provider:        ep.Provider,
+			BaseURL:         ep.BaseURL,
+			Protocol:        ep.Protocol,
+			HasAPIKey:       ep.APIKey != "",
+			APIKeyEnv:       apiKeyEnvInEffect(ep.Provider),
+			ServerWebSearch: ep.ServerWebSearch,
+			Models:          make([]endpointModelJSON, 0, len(ep.Models)),
+			Headers:         ep.Headers,
 		}
 		for _, m := range ep.Models {
 			em.Models = append(em.Models, endpointModelJSON{Model: m.Model, ContextWindow: m.ContextWindow, Vision: m.Vision})
@@ -856,14 +860,15 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 // gain editing affordances in a follow-up PR.
 
 type createEndpointRequest struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name,omitempty"`
-	Provider string            `json:"provider"`
-	BaseURL  string            `json:"base_url,omitempty"`
-	APIKey   string            `json:"api_key,omitempty"`
-	Protocol string            `json:"protocol,omitempty"`
-	Models   []endpointModelIn `json:"models,omitempty"`
-	Headers  map[string]string `json:"headers,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name,omitempty"`
+	Provider        string            `json:"provider"`
+	BaseURL         string            `json:"base_url,omitempty"`
+	APIKey          string            `json:"api_key,omitempty"`
+	Protocol        string            `json:"protocol,omitempty"`
+	Models          []endpointModelIn `json:"models,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	ServerWebSearch bool              `json:"server_web_search,omitempty"`
 }
 
 type endpointModelIn struct {
@@ -886,34 +891,39 @@ type updateEndpointRequest struct {
 	APIKey   string            `json:"api_key,omitempty"`
 	Protocol string            `json:"protocol,omitempty"`
 	Headers  map[string]string `json:"headers,omitempty"`
+	// ServerWebSearch is a pointer so omitted (unchanged) and explicit false
+	// (turn the feature off) are distinguishable.
+	ServerWebSearch *bool `json:"server_web_search,omitempty"`
 }
 
 // endpointJSONOut is the response shape for a single endpoint — same as
 // endpointConfigJSON from GET /api/config/endpoints, kept inline here so the
 // CRUD handlers don't depend on the read handler's type staying put.
 type endpointJSONOut struct {
-	ID        string              `json:"id"`
-	Name      string              `json:"name,omitempty"`
-	Provider  string              `json:"provider"`
-	BaseURL   string              `json:"base_url,omitempty"`
-	Protocol  string              `json:"protocol,omitempty"`
-	HasAPIKey bool                `json:"has_api_key"`
-	APIKeyEnv string              `json:"api_key_env,omitempty"`
-	Models    []endpointModelJSON `json:"models"`
-	Headers   map[string]string   `json:"headers,omitempty"`
+	ID              string              `json:"id"`
+	Name            string              `json:"name,omitempty"`
+	Provider        string              `json:"provider"`
+	BaseURL         string              `json:"base_url,omitempty"`
+	Protocol        string              `json:"protocol,omitempty"`
+	HasAPIKey       bool                `json:"has_api_key"`
+	APIKeyEnv       string              `json:"api_key_env,omitempty"`
+	Models          []endpointModelJSON `json:"models"`
+	Headers         map[string]string   `json:"headers,omitempty"`
+	ServerWebSearch bool                `json:"server_web_search,omitempty"`
 }
 
 func endpointToJSON(ep config.Endpoint) endpointJSONOut {
 	out := endpointJSONOut{
-		ID:        ep.ID,
-		Name:      ep.Name,
-		Provider:  ep.Provider,
-		BaseURL:   ep.BaseURL,
-		Protocol:  ep.Protocol,
-		HasAPIKey: ep.APIKey != "",
-		APIKeyEnv: apiKeyEnvInEffect(ep.Provider),
-		Models:    make([]endpointModelJSON, 0, len(ep.Models)),
-		Headers:   ep.Headers,
+		ID:              ep.ID,
+		Name:            ep.Name,
+		Provider:        ep.Provider,
+		BaseURL:         ep.BaseURL,
+		Protocol:        ep.Protocol,
+		HasAPIKey:       ep.APIKey != "",
+		APIKeyEnv:       apiKeyEnvInEffect(ep.Provider),
+		Models:          make([]endpointModelJSON, 0, len(ep.Models)),
+		Headers:         ep.Headers,
+		ServerWebSearch: ep.ServerWebSearch,
 	}
 	for _, m := range ep.Models {
 		out.Models = append(out.Models, endpointModelJSON{Model: m.Model, ContextWindow: m.ContextWindow, Vision: m.Vision})
@@ -946,13 +956,14 @@ func (s *Server) handleCreateEndpoint(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ep := config.Endpoint{
-			ID:       req.ID,
-			Name:     req.Name,
-			Provider: req.Provider,
-			BaseURL:  req.BaseURL,
-			APIKey:   req.APIKey,
-			Protocol: req.Protocol,
-			Headers:  req.Headers,
+			ID:              req.ID,
+			Name:            req.Name,
+			Provider:        req.Provider,
+			BaseURL:         req.BaseURL,
+			APIKey:          req.APIKey,
+			Protocol:        req.Protocol,
+			Headers:         req.Headers,
+			ServerWebSearch: req.ServerWebSearch,
 		}
 		for _, m := range req.Models {
 			if m.Model == "" {
@@ -1052,6 +1063,9 @@ func (s *Server) handleUpdateEndpoint(w http.ResponseWriter, r *http.Request) {
 		// replacement for the headers set; {} clears it.
 		if req.Headers != nil {
 			ep.Headers = req.Headers
+		}
+		if req.ServerWebSearch != nil {
+			ep.ServerWebSearch = *req.ServerWebSearch
 		}
 		cfg.Endpoints[idx] = ep
 		updated = ep

@@ -444,6 +444,9 @@ export const chatSuggestion = writable<Record<string, string>>({})
 export const chatModel = writable<Record<string, string>>({})
 // Live thinking buffer (thinking_delta) shown as a Thoughts block while streaming.
 export const chatThinking = writable<Record<string, string>>({})
+// Server-side search steps (server_tool_step), keyed by session. Each step is
+// one search/open_page/find_in_page call reported by the model service.
+export const chatServerToolSteps = writable<Record<string, any[]>>({})
 // Live sub-agents, keyed by session. Fed by the sub_agent_event WS stream.
 export const chatSubAgents = writable<Record<string, SubAgentState[]>>({})
 // Background workflows, keyed by session. Fed by the workflow_event WS stream.

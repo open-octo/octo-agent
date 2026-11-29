@@ -69,6 +69,9 @@ type ModelEntry struct {
 	// Endpoint.RPM.
 	RPM            int `yaml:"rpm,omitempty"`
 	MaxConcurrency int `yaml:"max_concurrency,omitempty"`
+	// ServerWebSearch declares DeepSeek's server-side deepseek_web_search tool
+	// on this endpoint's requests. Projected from Endpoint.ServerWebSearch.
+	ServerWebSearch bool `yaml:"server_web_search,omitempty"`
 	// Vision controls whether tools may hand this model images (e.g. the
 	// browser tool's screenshot). It is always recorded: predefined models get
 	// their catalogue value at add time, custom models are answered by the user.
@@ -149,6 +152,12 @@ type Endpoint struct {
 	// run at once. There is no UI for these: hand-edit config.yml.
 	RPM            int `yaml:"rpm,omitempty"`
 	MaxConcurrency int `yaml:"max_concurrency,omitempty"`
+	// ServerWebSearch declares DeepSeek's server-side deepseek_web_search tool
+	// on this endpoint's requests. Only effective for a DeepSeek endpoint on the
+	// official host with the deepseek-flash model — see
+	// ServerWebSearchEligible. Hand-editable and shown in the endpoint editor;
+	// takes effect on the next turn, no restart.
+	ServerWebSearch bool `yaml:"server_web_search,omitempty"`
 	// Models is the list of models offered through this endpoint. Each
 	// carries its own Vision flag (model-level capability, not endpoint-level).
 	Models []EndpointModel `yaml:"models"`
@@ -663,15 +672,16 @@ func (c Config) DefaultEntry() ModelEntry {
 // ModelEntry from c.Models now read this projection from c.Endpoints.
 func projectToModelEntry(ep Endpoint, m EndpointModel) ModelEntry {
 	return ModelEntry{
-		EndpointID:    ep.ID,
-		Provider:      ep.Provider,
-		Model:         m.Model,
-		ContextWindow: m.ContextWindow,
-		BaseURL:       ep.BaseURL,
-		APIKey:        ep.APIKey,
-		Protocol:      ep.Protocol,
-		Headers:       ep.Headers,
-		Vision:        m.Vision,
+		EndpointID:      ep.ID,
+		Provider:        ep.Provider,
+		Model:           m.Model,
+		ContextWindow:   m.ContextWindow,
+		BaseURL:         ep.BaseURL,
+		APIKey:          ep.APIKey,
+		Protocol:        ep.Protocol,
+		Headers:         ep.Headers,
+		Vision:          m.Vision,
+		ServerWebSearch: ep.ServerWebSearch,
 
 		RPM:            ep.RPM,
 		MaxConcurrency: ep.MaxConcurrency,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -121,6 +122,12 @@ type Client struct {
 	// what each DialectXxx constant changes. Set at construction (see
 	// internal/app).
 	Dialect string
+
+	// ServerWebSearch declares DeepSeek's deepseek_web_search server tool on
+	// every request this client makes, and stops offering the local web_search
+	// tool alongside it. Set only after config.ServerWebSearchEligible said yes
+	// for the endpoint/model pair; the client does not re-check.
+	ServerWebSearch bool
 
 	// Headers are extra HTTP headers sent with every request. Applied after
 	// the built-in headers (Content-Type/User-Agent/Authorization), so a key
@@ -266,7 +273,7 @@ func (c *Client) Send(ctx context.Context, req provider.Request) (provider.Respo
 		Model:          req.Model,
 		MaxTokens:      req.MaxTokens,
 		Messages:       msgs,
-		Tools:          toAPITools(req.Tools),
+		Tools:          toAPITools(req.Tools, c.ServerWebSearch),
 		PromptCacheKey: c.promptCacheKey(req.CacheKey),
 	}
 	c.applyReasoning(&body, req.ReasoningEffort)
@@ -352,6 +359,31 @@ func (c *Client) Send(ctx context.Context, req provider.Request) (provider.Respo
 		return provider.Response{}, errors.New("openai: response has no choices")
 	}
 	first := apiResp.Choices[0]
+
+	// DeepSeek reports server-side search steps on the assistant message. Emit
+	// them as observability events so the UI can show what the service did.
+	if req.OnServerTool != nil {
+		for _, step := range first.Message.ServerToolCalls {
+			for _, call := range step.Calls {
+				if call.Status != "" {
+					req.OnServerTool(toProviderStep(call, call.Status))
+					// Same audit contract as the streaming path: server-side
+					// search bypasses octo's permission gate, so every call gets
+					// an audit line. No page content or key is logged.
+					slog.Info("server tool step",
+						"model", req.Model,
+						"action", call.Action.Type,
+						"kind", call.Kind,
+						"queries", call.Action.Queries,
+						"url", call.Action.URL,
+						"results", len(call.Sources),
+						"status", call.Status,
+						"error", call.Error,
+					)
+				}
+			}
+		}
+	}
 
 	// Convert tool calls to agent.ContentBlock.
 	var blocks []agent.ContentBlock
@@ -457,21 +489,30 @@ func (c *Client) endpointURL() string {
 	return base + suffix
 }
 
-// toAPITools converts []agent.ToolDefinition to []apiTool (function format).
-func toAPITools(defs []agent.ToolDefinition) []apiTool {
-	if len(defs) == 0 {
-		return nil
-	}
-	out := make([]apiTool, len(defs))
-	for i, d := range defs {
-		out[i] = apiTool{
+// toAPITools converts []agent.ToolDefinition to the wire tools array. With
+// serverWebSearch set it also declares DeepSeek's deepseek_web_search server
+// tool and drops the local web_search definition, so the model has one search
+// path instead of two to choose between.
+func toAPITools(defs []agent.ToolDefinition, serverWebSearch bool) []apiTool {
+	out := make([]apiTool, 0, len(defs)+1)
+	for _, d := range defs {
+		if serverWebSearch && d.Name == "web_search" {
+			continue
+		}
+		out = append(out, apiTool{
 			Type: "function",
-			Function: apiFunction{
+			Function: &apiFunction{
 				Name:        d.Name,
 				Description: d.Description,
 				Parameters:  d.Parameters,
 			},
-		}
+		})
+	}
+	if serverWebSearch {
+		out = append(out, apiTool{Type: "deepseek_web_search", Name: "deepseek_web_search"})
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
