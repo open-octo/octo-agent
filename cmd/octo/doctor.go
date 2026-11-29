@@ -150,6 +150,33 @@ func runDoctor(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintln(stdout)
+	// Server-side search: only meaningful when at least one endpoint has the
+	// flag set. A flag that is set but cannot take effect is the case worth
+	// calling out.
+	for _, ep := range cfg.Endpoints {
+		if !ep.ServerWebSearch || ep.Provider != "deepseek" {
+			continue
+		}
+		eligible := config.ServerWebSearchEligible(ep.Provider, ep.BaseURL, ep.Protocol, "deepseek-flash")
+		// The model condition is checked per-model; here we only verify the
+		// endpoint-level conditions and note the model constraint separately.
+		if eligible {
+			fmt.Fprintf(stdout, "  ✓ endpoint %q declares server-side search (deepseek_web_search, deepseek-flash only)\n", ep.ID)
+		} else {
+			fmt.Fprintf(stdout, "  ! endpoint %q has server_web_search set but it will not take effect:\n", ep.ID)
+			if ep.Provider != "deepseek" {
+				fmt.Fprintf(stdout, "      provider is %q, not deepseek\n", ep.Provider)
+			}
+			if ep.Protocol != "" && ep.Protocol != "openai" {
+				fmt.Fprintf(stdout, "      protocol is %q, not openai\n", ep.Protocol)
+			}
+			if ep.BaseURL != "" && !strings.Contains(ep.BaseURL, "api.deepseek.com") {
+				fmt.Fprintf(stdout, "      base_url %q is not the official DeepSeek host\n", ep.BaseURL)
+			}
+			fmt.Fprintf(stdout, "      → server-side search requires a deepseek endpoint on api.deepseek.com with model deepseek-flash\n")
+		}
+	}
+
 	if problems == 0 {
 		fmt.Fprintln(stdout, "All checks passed.")
 		return 0

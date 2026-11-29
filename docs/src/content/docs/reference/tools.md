@@ -76,6 +76,29 @@ and each result card names the backend that actually answered — a card marked 
 cascade fell through to HTML scraping, either because no key is set or because the keyed backend
 errored, hit its quota, or returned nothing.
 
+### DeepSeek server-side search
+
+DeepSeek also offers a **server-side** search tool: the model service itself runs the search and the
+answer arrives with citations, instead of octo calling a search API and feeding results back. It is
+free (only model tokens are billed) and can run multi-step "deep search" — searching, opening pages,
+and finding text within them — inside a single request.
+
+To enable it, set `server_web_search: true` on a DeepSeek endpoint in `config.yml`, or toggle it in the
+endpoint editor (Settings → Endpoints). It takes effect only when all of these hold:
+
+- the endpoint's provider is `deepseek`;
+- the base URL points at the official host `api.deepseek.com` (or is empty, i.e. the vendor default);
+- the wire protocol is OpenAI chat-completions (the vendor default);
+- the model is `deepseek-flash`.
+
+A relay or self-hosted gateway is deliberately refused: gateways routinely drop the private extension
+field this feature relies on, and the failure would be a hard 400 mid-conversation. `octo doctor`
+reports an endpoint whose flag is set but cannot take effect.
+
+While it is on, the local `web_search` tool is not offered to the model — one search path, not two.
+`web_fetch` stays as-is. Server-side search results are not persisted into the conversation; they are
+shown as live step cards in the Web UI and as status lines in the TUI.
+
 ## Agents & orchestration
 
 | Tool | Purpose |
