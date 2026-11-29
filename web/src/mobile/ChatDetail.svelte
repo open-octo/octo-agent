@@ -6,7 +6,8 @@
   // lightweight mobile input rather than the desktop Composer.
   import { tick, untrack } from 'svelte'
   import { get } from 'svelte/store'
-  import { activeSessionId, chatMessages, chatStreaming, chatProgress, chatTodos, chatTurnStart, chatContextUsage, chatGoal, sessions, clearMsgs, artifacts, showToast } from '../lib/stores'
+  import { activeSessionId, chatMessages, chatStreaming, chatProgress, chatTodos, chatTurnStart, chatContextUsage, chatGoal, sessions, clearMsgs, artifacts, showToast, chatServerToolSteps } from '../lib/stores'
+  import ServerToolCard from '../components/chat/ServerToolCard.svelte'
   import { goalChip } from '../lib/goalChip'
   import * as api from '../lib/api'
   import type { Attachment } from '../lib/composerDrafts'
@@ -49,6 +50,7 @@
   const msgs = $derived($chatMessages[sid] ?? [])
   const steers = $derived($mobileSteers[sid] ?? [])
   const streaming = $derived($chatStreaming[sid] ?? false)
+  const serverSteps = $derived($chatServerToolSteps[sid] ?? [])
 
   // ── GenUI: ```octo-ui fences in replies render as live panels ─────────────
   // The desktop ChatView's rules, on the same shared helpers. Which version of
@@ -376,6 +378,11 @@
       <div class="notice" class:err={msg.level === 'error'}>{msg.content}</div>
     {/if}
   {/each}
+  {#if serverSteps.length > 0}
+    <div class="server-steps">
+      <ServerToolCard steps={serverSteps} />
+    </div>
+  {/if}
   {#each steers as s (s.id)}
     <div class="steer">
       <span class="spin"></span>
@@ -545,6 +552,15 @@
   .tools {
     align-self: stretch;
     min-width: 0;
+  }
+  .server-steps {
+    align-self: stretch;
+    margin: 4px 0;
+    padding: 6px 8px;
+    background: var(--m-surface);
+    border: 1px solid var(--m-border);
+    border-radius: 8px;
+    font-size: 12px;
   }
   .notice {
     align-self: center;

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -214,6 +215,20 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 				}
 				onServerTool(toProviderStep(ev.Call, status))
 				completedCalls[ev.Call.ID] = true
+				// Server-side search bypasses octo's permission gate, so every
+				// completed call gets an audit line: model, action, kind, queries
+				// or URL, result count, and status. Page content and the key are
+				// never logged.
+				slog.Info("server tool step",
+					"model", req.Model,
+					"action", ev.Call.Action.Type,
+					"kind", ev.Call.Kind,
+					"queries", ev.Call.Action.Queries,
+					"url", ev.Call.Action.URL,
+					"results", len(ev.Call.Sources),
+					"status", status,
+					"error", ev.Call.Error,
+				)
 			}
 		}
 		// Some compatible backends (Kimi) embed usage inside the choice object

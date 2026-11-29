@@ -59,20 +59,48 @@ const serverToolMaxSources = 10
 // serverToolMaxSnippetRunes caps each snippet's length. Same reason.
 const serverToolMaxSnippetRunes = 300
 
+// serverToolMaxFieldRunes caps every free-text field on a step (queries, URL,
+// pattern, title, site_name, page fields). A hostile or buggy upstream can put
+// arbitrary text here; without a cap a single oversized query would still
+// bloat the event stream and the replay buffer.
+const serverToolMaxFieldRunes = 500
+
 // capServerToolStep truncates a step's payload before it becomes an event.
-// ID/action/status are preserved; sources beyond the cap are dropped and long
-// snippets are cut. Returns the same pointer when nothing needs to change.
+// ID/action/status are preserved; sources beyond the cap are dropped, long
+// snippets are cut, and every free-text field is bounded. Returns the same
+// pointer when nothing needs to change.
 func capServerToolStep(step *ServerToolStep) *ServerToolStep {
 	if step == nil {
 		return nil
+	}
+	step.URL = truncateRunes(step.URL, serverToolMaxFieldRunes)
+	step.Pattern = truncateRunes(step.Pattern, serverToolMaxFieldRunes)
+	for i, q := range step.Queries {
+		step.Queries[i] = truncateRunes(q, serverToolMaxFieldRunes)
+	}
+	if step.Page != nil {
+		step.Page.URL = truncateRunes(step.Page.URL, serverToolMaxFieldRunes)
+		step.Page.Title = truncateRunes(step.Page.Title, serverToolMaxFieldRunes)
+		step.Page.Published = truncateRunes(step.Page.Published, serverToolMaxFieldRunes)
 	}
 	if len(step.Sources) > serverToolMaxSources {
 		step.Sources = step.Sources[:serverToolMaxSources]
 	}
 	for i := range step.Sources {
-		if r := []rune(step.Sources[i].Snippet); len(r) > serverToolMaxSnippetRunes {
-			step.Sources[i].Snippet = string(r[:serverToolMaxSnippetRunes]) + "…"
-		}
+		step.Sources[i].Title = truncateRunes(step.Sources[i].Title, serverToolMaxFieldRunes)
+		step.Sources[i].URL = truncateRunes(step.Sources[i].URL, serverToolMaxFieldRunes)
+		step.Sources[i].SiteName = truncateRunes(step.Sources[i].SiteName, serverToolMaxFieldRunes)
+		step.Sources[i].Published = truncateRunes(step.Sources[i].Published, serverToolMaxFieldRunes)
+		step.Sources[i].Snippet = truncateRunes(step.Sources[i].Snippet, serverToolMaxSnippetRunes)
 	}
 	return step
+}
+
+// truncateRunes caps s at n runes, appending an ellipsis when it cut.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }

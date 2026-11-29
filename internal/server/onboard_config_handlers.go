@@ -305,6 +305,9 @@ type endpointConfigJSON struct {
 	APIKeyEnv string              `json:"api_key_env,omitempty"`
 	Models    []endpointModelJSON `json:"models"`
 	Headers   map[string]string   `json:"headers,omitempty"`
+	// ServerWebSearch is the per-endpoint opt-in for DeepSeek's server-side
+	// search. The endpoint editor reads it to seed the toggle.
+	ServerWebSearch bool `json:"server_web_search,omitempty"`
 }
 
 // apiKeyEnvInEffect returns the provider's API-key env var name when that var
@@ -341,15 +344,16 @@ func (s *Server) handleGetEndpoints(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, ep := range cfg.Endpoints {
 		em := endpointConfigJSON{
-			ID:        ep.ID,
-			Name:      ep.Name,
-			Provider:  ep.Provider,
-			BaseURL:   ep.BaseURL,
-			Protocol:  ep.Protocol,
-			HasAPIKey: ep.APIKey != "",
-			APIKeyEnv: apiKeyEnvInEffect(ep.Provider),
-			Models:    make([]endpointModelJSON, 0, len(ep.Models)),
-			Headers:   ep.Headers,
+			ID:              ep.ID,
+			Name:            ep.Name,
+			Provider:        ep.Provider,
+			BaseURL:         ep.BaseURL,
+			Protocol:        ep.Protocol,
+			HasAPIKey:       ep.APIKey != "",
+			APIKeyEnv:       apiKeyEnvInEffect(ep.Provider),
+			ServerWebSearch: ep.ServerWebSearch,
+			Models:          make([]endpointModelJSON, 0, len(ep.Models)),
+			Headers:         ep.Headers,
 		}
 		for _, m := range ep.Models {
 			em.Models = append(em.Models, endpointModelJSON{Model: m.Model, ContextWindow: m.ContextWindow, Vision: m.Vision})

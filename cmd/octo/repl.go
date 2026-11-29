@@ -172,7 +172,7 @@ func (cfg *replConfig) ensureSender(targetModel string, tuning senderTuning) (co
 	if !ok {
 		return config.ModelEntry{}, fmt.Errorf("cannot resolve provider for model %q", targetModel)
 	}
-	if provName == cfg.providerName && entry.BaseURL == cfg.configEntry.BaseURL {
+	if provName == cfg.providerName && entry.BaseURL == cfg.configEntry.BaseURL && entry.Model == cfg.configEntry.Model {
 		return entry, nil // no rebuild needed
 	}
 	newSender, err := buildSender(provName, entry, cfg.stderr, tuning, entry.Model)
@@ -674,6 +674,12 @@ func replToolEventHandler(stdout, chrome io.Writer, plain bool) func(agent.Agent
 			label := serverToolLabel(step)
 			if step.Status == "started" {
 				fmt.Fprintf(chrome, "↳ %s\n", label)
+			} else if step.Status == "failed" {
+				errMsg := ""
+				if step.Error != "" {
+					errMsg = fmt.Sprintf(" — %s", step.Error)
+				}
+				fmt.Fprintf(chrome, "↳ %s ✗%s\n", label, errMsg)
 			} else {
 				if n := len(step.Sources); n > 0 {
 					fmt.Fprintf(chrome, "↳ %s ✓ (%d results)\n", label, n)

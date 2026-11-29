@@ -471,7 +471,7 @@ func resolveResumedModel(sessionRef, startProvider string, startEntry config.Mod
 	if !ok {
 		return "", "", config.ModelEntry{}, false, false
 	}
-	rebuild = p != startProvider || e.BaseURL != startEntry.BaseURL
+	rebuild = p != startProvider || e.BaseURL != startEntry.BaseURL || m != startEntry.Model
 	return p, m, e, rebuild, true
 }
 

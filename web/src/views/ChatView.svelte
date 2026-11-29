@@ -550,6 +550,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
     chatStreaming.update(s => ({ ...s, [sid]: false }))
     chatProgress.update(p => ({ ...p, [sid]: null }))
     chatThinking.update(t => ({ ...t, [sid]: '' }))
+    chatServerToolSteps.update(s => ({ ...s, [sid]: [] }))
     chatTurnStart.update(m => { const n = { ...m }; delete n[sid]; return n })
     if (keepRunningSubAgents) clearDoneSubAgents(sid)
     else resetSubAgents(sid)
@@ -2532,6 +2533,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
     turnError = null
     clearDoneSubAgents(sid)
     chatThinking.update(tt => ({ ...tt, [sid]: '' }))
+    chatServerToolSteps.update(s => ({ ...s, [sid]: [] }))
     chatSuggestion.update(s => ({ ...s, [sid]: '' }))
   }
 

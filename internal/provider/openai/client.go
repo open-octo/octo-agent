@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -366,6 +367,19 @@ func (c *Client) Send(ctx context.Context, req provider.Request) (provider.Respo
 			for _, call := range step.Calls {
 				if call.Status != "" {
 					req.OnServerTool(toProviderStep(call, call.Status))
+					// Same audit contract as the streaming path: server-side
+					// search bypasses octo's permission gate, so every call gets
+					// an audit line. No page content or key is logged.
+					slog.Info("server tool step",
+						"model", req.Model,
+						"action", call.Action.Type,
+						"kind", call.Kind,
+						"queries", call.Action.Queries,
+						"url", call.Action.URL,
+						"results", len(call.Sources),
+						"status", call.Status,
+						"error", call.Error,
+					)
 				}
 			}
 		}

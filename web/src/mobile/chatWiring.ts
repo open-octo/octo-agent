@@ -29,6 +29,7 @@ import {
   chatMessages,
   chatStreaming,
   chatThinking,
+  chatServerToolSteps,
   chatProgress,
   chatTodos,
   chatPermMode,
@@ -525,6 +526,7 @@ export function wireMobileSession(sid: string): () => void {
       chatStreaming.update(s => ({ ...s, [sid]: false }))
       chatProgress.update(p => ({ ...p, [sid]: null }))
       chatThinking.update(t => ({ ...t, [sid]: '' }))
+      chatServerToolSteps.update(s => ({ ...s, [sid]: [] }))
     }
   }))
 

@@ -1668,6 +1668,12 @@ func (m *tuiModel) handleEvent(ev agent.AgentEvent) {
 		label := serverToolLabel(step)
 		if step.Status == "started" {
 			m.appendText(fmt.Sprintf("\n↳ %s\n", label))
+		} else if step.Status == "failed" {
+			errMsg := ""
+			if step.Error != "" {
+				errMsg = fmt.Sprintf(" — %s", step.Error)
+			}
+			m.appendText(fmt.Sprintf("↳ %s ✗%s\n", label, errMsg))
 		} else {
 			if n := len(step.Sources); n > 0 {
 				m.appendText(fmt.Sprintf("↳ %s ✓ (%d results)\n", label, n))

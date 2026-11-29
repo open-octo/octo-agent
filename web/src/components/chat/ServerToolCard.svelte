@@ -28,11 +28,13 @@
   function label(step: ServerToolStep): string {
     switch (step.action) {
       case 'search':
-        return step.queries?.length ? $t('server_tool.searching', { q: step.queries.join(', ') }) : $t('server_tool.searching_generic')
+        return step.queries?.length
+          ? $t('server_tool.searching').replace('{q}', step.queries.join(', '))
+          : $t('server_tool.searching_generic')
       case 'open_page':
         return step.url || $t('server_tool.opening_generic')
       case 'find_in_page':
-        return step.pattern ? `${step.url} — "${step.pattern}"` : step.url
+        return step.pattern ? `${step.url ?? $t('server_tool.opening_generic')} — "${step.pattern}"` : (step.url ?? $t('server_tool.opening_generic'))
       default:
         return step.action
     }

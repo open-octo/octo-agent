@@ -281,14 +281,14 @@ func TestRunDoctor_ServerWebSearchStates(t *testing.T) {
 	code := runDoctor(nil, strings.NewReader(""), &stdout, &stderr)
 	out := stdout.String()
 	// The two deepseek endpoints are reported; the openai one is ignored.
-	if !strings.Contains(out, `endpoint "ds-good" declares server-side search`) {
+	if !strings.Contains(out, `endpoint "ds-good" model "deepseek-flash" declares server-side search`) {
 		t.Errorf("good endpoint not reported:\n%s", out)
 	}
-	if !strings.Contains(out, `endpoint "ds-bad" has server_web_search set but it will not take effect`) {
+	if !strings.Contains(out, `endpoint "ds-bad" model "deepseek-flash" has server_web_search set but it will not take effect`) {
 		t.Errorf("bad endpoint not flagged:\n%s", out)
 	}
-	if strings.Contains(out, `endpoint "other" has server_web_search`) {
-		t.Errorf("non-deepseek endpoint should not be flagged in server-search output:\n%s", out)
+	if !strings.Contains(out, `endpoint "other" model "gpt-4o" has server_web_search set but it will not take effect`) {
+		t.Errorf("non-deepseek endpoint should also be flagged:\n%s", out)
 	}
 	// The exit code is non-zero here because the relay/openai endpoints have
 	// their own problems; what matters is that the server-search lines appeared.
