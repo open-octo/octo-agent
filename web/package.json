@@ -28,7 +28,7 @@
     "@iconify-json/simple-icons": "^1.2.96",
     "@iconify/utils": "^3.1.7",
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/svelte": "^5.4.2",
     "@types/qrcode": "^1.5.5",
     "fake-indexeddb": "^6.2.5",
