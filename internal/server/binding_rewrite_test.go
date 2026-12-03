@@ -163,3 +163,50 @@ func TestKickIdleTurn_RunningTurnKeepsBinding(t *testing.T) {
 		t.Fatalf("BoundEntry = %q, want the running turn's %q", got.BoundEntry, agent.EntryWeb)
 	}
 }
+
+// TestSettingsPatch_LeavesRunningTurnsBinding: a settings PATCH takes the
+// binding for its own write and gives it back — but when Web already held it,
+// a running turn does, and the PATCH must not release it from under that turn.
+// Doing so unbound the session mid-turn and, while the release still rewrote
+// the transcript from its own snapshot, raced the turn's appends until the
+// file no longer parsed and the session dropped out of every list (#2759).
+func TestSettingsPatch_LeavesRunningTurnsBinding(t *testing.T) {
+	srv := groupTestServer(t)
+
+	for _, tc := range []struct {
+		name      string
+		bound     bool
+		wantBound string
+	}{
+		{"turn running", true, agent.EntryWeb},
+		{"idle", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := agent.NewSession("stub-model", "")
+			sess.Messages = []agent.Message{agent.NewUserMessage("q"), {Role: agent.RoleAssistant, Content: "a"}}
+			if tc.bound {
+				sess.Bind(agent.EntryWeb, false)
+			}
+			if err := sess.Save(); err != nil {
+				t.Fatalf("save: %v", err)
+			}
+
+			rec, _ := doGroupReq(t, srv, http.MethodPatch, "/api/sessions/"+sess.ID+"/permission_mode",
+				map[string]string{"permission_mode": "strict"})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH permission_mode = %d: %s", rec.Code, rec.Body.String())
+			}
+
+			got, err := agent.LoadSession(sess.ID)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if got.BoundEntry != tc.wantBound {
+				t.Errorf("BoundEntry = %q after the PATCH, want %q", got.BoundEntry, tc.wantBound)
+			}
+			if got.PermissionMode != "strict" || len(got.Messages) != 2 {
+				t.Errorf("permission mode %q, %d messages; want strict, 2", got.PermissionMode, len(got.Messages))
+			}
+		})
+	}
+}

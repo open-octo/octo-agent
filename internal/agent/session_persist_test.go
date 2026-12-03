@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -114,8 +115,10 @@ func TestSessionSave_NoopWhenUnchanged(t *testing.T) {
 
 // TestLoadSession_DropsPartialTail simulates a crash mid-append: the file
 // ends in an incomplete JSON line. Loading must succeed with the complete
-// records, and the next Save must rewrite the file so the dangling bytes
-// can't fuse with a future append into one corrupt line.
+// records, and the next Save must keep the dangling bytes from fusing with
+// the appended record into one corrupt line — by fencing them off on a line
+// of their own, not by rewriting the file from this copy's snapshot (a turn
+// on another *Session may have appended since it was loaded).
 func TestLoadSession_DropsPartialTail(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -144,15 +147,15 @@ func TestLoadSession_DropsPartialTail(t *testing.T) {
 		t.Fatalf("messages = %d, want 2 (partial tail dropped)", len(got.Messages))
 	}
 
-	// Resume the session: append a message and save. The partial tail must
-	// not survive into the rewritten file.
+	// Resume the session: append a message and save. The new record must
+	// start on its own line, after the partial tail.
 	got.Messages = append(got.Messages, NewUserMessage("again"))
 	if err := got.Save(); err != nil {
 		t.Fatalf("save after tail drop: %v", err)
 	}
 	raw, _ := os.ReadFile(path)
-	if strings.Contains(string(raw), "PARTIAL-TAIL") {
-		t.Fatal("partial tail bytes survived the post-recovery save")
+	if !strings.Contains(string(raw), "PARTIAL-TAIL\n") {
+		t.Fatal("appended record fused with the partial tail")
 	}
 	re, err := LoadSession(sess.ID)
 	if err != nil {
@@ -878,5 +881,216 @@ func TestSessionTruncateTo(t *testing.T) {
 	}
 	if reloaded.Messages[0].Content != "a" || reloaded.Messages[1].Content != "b" {
 		t.Fatalf("unexpected content after truncate: %+v", reloaded.Messages)
+	}
+}
+
+// TestLoadSession_SkipsCorruptRecord: one unreadable line must not make the
+// whole session unloadable — ListSessions skips sessions that fail to load,
+// so that turned a single bad record into a conversation that vanished from
+// every list with the rest of its history intact on disk.
+func TestLoadSession_SkipsCorruptRecord(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage("one")}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	f.WriteString("{\"type\":\"message\",\"mess-GARBAGE\n")
+	f.Close()
+	sess.Messages = append(sess.Messages, NewAssistantMessage("two"))
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	got, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("load with a corrupt record: %v", err)
+	}
+	if len(got.Messages) != 2 || got.Messages[1].Content != "two" {
+		t.Fatalf("messages = %+v, want the 2 readable ones", got.Messages)
+	}
+	list, err := ListSessions(0)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListSessions = %d sessions, err %v; want the session listed", len(list), err)
+	}
+}
+
+// TestLoadSession_NoLineSizeLimit: a record larger than the old 16 MB scanner
+// cap failed the load, which hid the session the same way a corrupt one did.
+func TestLoadSession_NoLineSizeLimit(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage(strings.Repeat("x", 17*1024*1024))}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(got.Messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(got.Messages))
+	}
+}
+
+// TestBindingSave_KeepsMessagesAppendedSinceLoad: bindings are acquired and
+// released on a freshly loaded copy while a turn appends through its own
+// *Session. Persisting the binding must not rewrite the file from the copy's
+// snapshot — that dropped every message the turn saved after the copy was
+// read (#2759).
+func TestBindingSave_KeepsMessagesAppendedSinceLoad(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	live := NewSession("m", "")
+	live.Bind(EntryWeb, false)
+	live.Messages = []Message{NewUserMessage("one")}
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	stale, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	live.Messages = append(live.Messages, NewAssistantMessage("two"))
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	stale.Unbind(EntryWeb)
+	if err := stale.Save(); err != nil {
+		t.Fatalf("save unbind: %v", err)
+	}
+
+	got, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages = %d, want 2: the unbind dropped the turn's append", len(got.Messages))
+	}
+	if got.BoundEntry != "" {
+		t.Fatalf("BoundEntry = %q, want unbound", got.BoundEntry)
+	}
+}
+
+// TestLoadedMetaOnlyCopy_DoesNotRewrite: a copy loaded while the transcript
+// held only its meta header has persisted == 0, which used to read as "never
+// saved" and turn its next write into a full rewrite — a meta-only one, erasing
+// the first turn's messages.
+func TestLoadedMetaOnlyCopy_DoesNotRewrite(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	live := NewSession("m", "")
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	stale, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	live.Messages = []Message{NewUserMessage("one"), NewAssistantMessage("two")}
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	if err := stale.SetPermissionMode("strict"); err != nil {
+		t.Fatalf("set permission mode: %v", err)
+	}
+	stale.Bind(EntryWeb, false)
+	if err := stale.Save(); err != nil {
+		t.Fatalf("save binding: %v", err)
+	}
+
+	got, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages = %d, want 2: a meta-only copy rewrote the transcript", len(got.Messages))
+	}
+	if got.PermissionMode != "strict" || got.BoundEntry != EntryWeb {
+		t.Fatalf("permission mode %q, bound %q; want strict, %s", got.PermissionMode, got.BoundEntry, EntryWeb)
+	}
+}
+
+// TestConcurrentSettingsWritesDuringTurn replays what a settings PATCH plus a
+// binding release do through freshly loaded copies while a turn appends
+// through its own *Session. Before the transcript lock and the append-only
+// binding this lost messages on every run and, about one run in ten, left a
+// transcript that no longer parsed (#2759).
+func TestConcurrentSettingsWritesDuringTurn(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	live := NewSession("m", "")
+	big := strings.Repeat("x", 64*1024) // several write-buffer flushes per record
+	live.Messages = []Message{NewUserMessage(big)}
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		modes := []string{"strict", "interactive"}
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if s, err := LoadSession(live.ID); err == nil {
+				_ = s.SetPermissionMode(modes[i%2])
+				s.Bind(EntryWeb, false)
+				_ = s.Save()
+			}
+			if s, err := LoadSession(live.ID); err == nil {
+				_ = s.ClearLease()
+				s.Unbind(EntryWeb)
+				_ = s.Save()
+			}
+		}
+	}()
+
+	for i := 0; i < 200; i++ {
+		live.Messages = append(live.Messages, NewAssistantMessage(big))
+		if err := live.Save(); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+	close(stop)
+	<-done
+
+	path, _ := live.SavePath()
+	raw, _ := os.ReadFile(path)
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		if !json.Valid([]byte(line)) {
+			t.Fatalf("transcript holds a corrupt record: %.80s", line)
+		}
+	}
+	got, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(got.Messages) != len(live.Messages) {
+		t.Fatalf("on disk %d messages, the turn saved %d", len(got.Messages), len(live.Messages))
 	}
 }

@@ -1,12 +1,12 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -141,11 +141,34 @@ type Session struct {
 	// forceRewrite is set when SyncFrom observes that the source History was
 	// rewritten (compaction, repair, popLast): the on-disk prefix may no
 	// longer match Messages, so the next Save must rewrite the whole file.
-	// Cleared by a successful rewriteAll. Not serialized. Also set, for
-	// unrelated reasons, by Bind/Unbind/MarkHookStarted and a dropped-tail
-	// load — none of those imply new content, which is why Save doesn't use
-	// this flag to decide whether to advance ContentUpdatedAt.
+	// Cleared by a successful rewriteAll. Not serialized. Also set, for an
+	// unrelated reason, by MarkHookStarted — which implies no new content,
+	// which is why Save doesn't use this flag to decide whether to advance
+	// ContentUpdatedAt.
 	forceRewrite bool
+
+	// loaded marks a Session read from disk by LoadSession, as opposed to one
+	// built by NewSession. A loaded session's file already has its meta
+	// header, so nothing is ever a "first save" for it — even with zero
+	// messages. Treating a loaded meta-only copy as unsaved made its next
+	// write a full rewrite from that snapshot, erasing whatever a live turn
+	// on another *Session had appended since the load. Not serialized.
+	loaded bool
+
+	// bindingDirty is set by Bind/Unbind and makes the next Save persist the
+	// binding — as an appended "binding" record, never a rewrite: bindings are
+	// acquired and released on freshly loaded copies while a turn may be
+	// appending through its own *Session, and a rewrite from the copy's
+	// snapshot drops every message appended after it was loaded. Guarded by
+	// mu. Not serialized.
+	bindingDirty bool
+
+	// tornTail is set when LoadSession found bytes after the file's last
+	// newline (a crash mid-append). The next append starts with a newline so
+	// the fragment becomes a line of its own, which LoadSession skips, rather
+	// than fusing with the new record. Guarded by the transcript lock. Not
+	// serialized.
+	tornTail bool
 
 	// rewriteIsContent is set alongside forceRewrite specifically for the
 	// SyncFrom compaction/repair/popLast case above: a same-length history
@@ -291,12 +314,12 @@ func (s *Session) Bind(entry string, steal bool) (BindResult, string, error) {
 	if s.BoundEntry == "" {
 		s.BoundEntry = entry
 		s.BoundAt = time.Now()
-		s.forceRewrite = true
+		s.bindingDirty = true
 		return Bound, fmt.Sprintf("session bound to %s", entry), nil
 	}
 	if s.BoundEntry == entry {
 		s.BoundAt = time.Now()
-		s.forceRewrite = true
+		s.bindingDirty = true
 		return AlreadyBound, fmt.Sprintf("session already bound to %s", entry), nil
 	}
 	if !steal {
@@ -308,7 +331,7 @@ func (s *Session) Bind(entry string, steal bool) (BindResult, string, error) {
 	prev := s.BoundEntry
 	s.BoundEntry = entry
 	s.BoundAt = time.Now()
-	s.forceRewrite = true
+	s.bindingDirty = true
 	return Stolen, fmt.Sprintf("session taken over from %s by %s", prev, entry), nil
 }
 
@@ -322,7 +345,7 @@ func (s *Session) Unbind(entry string) bool {
 	}
 	s.BoundEntry = ""
 	s.BoundAt = time.Time{}
-	s.forceRewrite = true
+	s.bindingDirty = true
 	return true
 }
 
@@ -408,18 +431,7 @@ func (s *Session) ClearLease() error {
 // appendLeaseRecordLocked writes a lease record to the transcript. Caller must
 // hold s.mu.
 func (s *Session) appendLeaseRecordLocked(entry string, expires time.Time) error {
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	rec := sessionRecord{Type: "lease", LeaseEntry: entry, LeaseExpires: expires}
-	enc := json.NewEncoder(f)
-	if err := enc.Encode(rec); err != nil {
+	if err := s.appendRecords(true, sessionRecord{Type: "lease", LeaseEntry: entry, LeaseExpires: expires}); err != nil {
 		return err
 	}
 	s.LeaseEntry = entry
@@ -604,7 +616,7 @@ func (s *Session) ChunkDir() (string, error) {
 // type as authoritative; rewriteAll folds them back into the meta header when
 // compacting.
 type sessionRecord struct {
-	Type                  string    `json:"type"` // "meta" | "message" | "title" | "model_config" | "agent_id" | "working_dir" | "permission_mode" | "context_tokens" | "content_updated_at" | "composed_system" | "lease" | "goal"
+	Type                  string    `json:"type"` // "meta" | "message" | "title" | "model_config" | "agent_id" | "working_dir" | "permission_mode" | "context_tokens" | "content_updated_at" | "composed_system" | "binding" | "lease" | "goal"
 	ID                    string    `json:"id,omitempty"`
 	CreatedAt             time.Time `json:"created_at,omitempty"`
 	Model                 string    `json:"model,omitempty"`
@@ -679,20 +691,20 @@ func messageRecord(m Message) sessionRecord {
 // file at all between rounds.
 func (s *Session) Save() error {
 	// Whether the message list itself is changing — as opposed to a rewrite
-	// forced by binding/lease/meta bookkeeping (Bind/Unbind, MarkHookStarted,
-	// SetWorkingDir, ...) on an otherwise-unchanged transcript. rewriteIsContent
+	// forced by meta bookkeeping (MarkHookStarted, SetWorkingDir, ...) on an
+	// otherwise-unchanged transcript. rewriteIsContent
 	// covers the one case a length check alone can't see: a same-length
 	// compaction/repair rewrite from SyncFrom. Only a real content change
 	// advances ContentUpdatedAt; see its doc comment.
 	contentChanged := len(s.Messages) != s.persisted || s.rewriteIsContent
-	if s.forceRewrite || s.persisted == 0 || len(s.Messages) < s.persisted {
+	if s.forceRewrite || (s.persisted == 0 && !s.loaded) || len(s.Messages) < s.persisted {
 		// A destructive transcript rewrite — the in-memory list shrank below
 		// what is on disk (edit / retry rollback / /clear), or SyncFrom reported
 		// a same-length content rewrite (compaction, repair, popLast). Move the
 		// history epoch so a web client resyncing after a reconnect detects
 		// that its incremental cursor no longer names this history and
-		// refetches in full (#2745). Bookkeeping rewrites (Bind, MarkHookStarted,
-		// dropped-tail repair) change no message and must not bump it.
+		// refetches in full (#2745). Bookkeeping rewrites (MarkHookStarted)
+		// change no message and must not bump it.
 		if len(s.Messages) < s.persisted || s.rewriteIsContent {
 			s.HistoryEpoch++
 		}
@@ -701,10 +713,6 @@ func (s *Session) Save() error {
 		}
 		return s.rewriteAll()
 	}
-	if len(s.Messages) == s.persisted {
-		return nil
-	}
-	s.stampContentUpdated()
 	return s.appendDelta()
 }
 
@@ -735,6 +743,19 @@ func (s *Session) stampContentUpdated() {
 	s.ContentUpdatedAt = now
 }
 
+// transcriptLocks holds one lock per transcript path, serialising every read
+// and write of that file within this process. One `octo serve` reaches a
+// session's file through many independent *Session values — the turn's own,
+// plus a freshly loaded copy per settings request, binding acquire/release and
+// list refresh — so a per-Session mutex cannot do it. Without the lock a load
+// could observe a half-written record, and two writers could interleave.
+var transcriptLocks sync.Map // path -> *sync.RWMutex
+
+func transcriptLock(path string) *sync.RWMutex {
+	mu, _ := transcriptLocks.LoadOrStore(path, &sync.RWMutex{})
+	return mu.(*sync.RWMutex)
+}
+
 // rewriteAll truncates the file and writes the meta record followed by every
 // message. Used for the first save and after a history rewrite (compaction).
 func (s *Session) rewriteAll() error {
@@ -742,14 +763,10 @@ func (s *Session) rewriteAll() error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-
-	w := bufio.NewWriter(f)
-	enc := json.NewEncoder(w)
+	// Encode before taking the transcript lock: metaRecord takes s.mu, and
+	// the lease path holds s.mu while it waits for the transcript lock.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	if err := enc.Encode(s.metaRecord()); err != nil {
 		return fmt.Errorf("session: write meta: %w", err)
 	}
@@ -764,14 +781,29 @@ func (s *Session) rewriteAll() error {
 	// Re-emit an active lease after the meta+messages so it survives the rewrite.
 	s.mu.Lock()
 	leaseEntry, leaseExpires := s.LeaseEntry, s.LeaseExpires
+	s.bindingDirty = false // the meta header just encoded carries the binding
 	s.mu.Unlock()
 	if leaseEntry != "" && !leaseExpires.IsZero() && time.Now().Before(leaseExpires) {
 		if err := enc.Encode(sessionRecord{Type: "lease", LeaseEntry: leaseEntry, LeaseExpires: leaseExpires}); err != nil {
 			return fmt.Errorf("session: write lease: %w", err)
 		}
 	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("session: flush %s: %w", path, err)
+
+	// Truncate in place rather than rename a temp file over the transcript:
+	// a rename moves the sessions directory's mtime, which the server's store
+	// watch reads as "a session appeared" (see storeFingerprint).
+	mu := transcriptLock(path)
+	mu.Lock()
+	err = os.WriteFile(path, buf.Bytes(), 0o600)
+	if err == nil {
+		s.tornTail = false
+	}
+	mu.Unlock()
+	if err != nil {
+		s.mu.Lock()
+		s.bindingDirty = true // not on disk after all; retry on the next Save
+		s.mu.Unlock()
+		return fmt.Errorf("session: write %s: %w", path, err)
 	}
 	s.persisted = len(s.Messages)
 	s.forceRewrite = false
@@ -779,37 +811,81 @@ func (s *Session) rewriteAll() error {
 	return nil
 }
 
-// appendDelta appends only the messages added since the last save.
-func (s *Session) appendDelta() error {
+// appendRecords appends records to the transcript in a single write, under
+// the transcript lock. create allows the file to be created; callers that
+// must never materialise an orphan transcript pass false.
+func (s *Session) appendRecords(create bool, records ...sessionRecord) error {
 	path, err := s.SavePath()
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	var buf bytes.Buffer
+	buf.WriteByte('\n') // kept only after a torn tail; see below
+	enc := json.NewEncoder(&buf)
+	for _, rec := range records {
+		if err := enc.Encode(rec); err != nil {
+			return fmt.Errorf("session: encode %s record: %w", rec.Type, err)
+		}
+	}
+
+	mu := transcriptLock(path)
+	mu.Lock()
+	defer mu.Unlock()
+	data := buf.Bytes()
+	if !s.tornTail {
+		data = data[1:]
+	}
+	flag := os.O_WRONLY | os.O_APPEND
+	if create {
+		flag |= os.O_CREATE
+	}
+	f, err := os.OpenFile(path, flag, 0o600)
 	if err != nil {
 		return fmt.Errorf("session: open %s: %w", path, err)
 	}
-	defer f.Close()
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("session: append %s: %w", path, err)
+	}
+	s.tornTail = false
+	return nil
+}
 
-	w := bufio.NewWriter(f)
-	enc := json.NewEncoder(w)
-	for _, m := range s.Messages[s.persisted:] {
-		if err := enc.Encode(messageRecord(m)); err != nil {
-			return fmt.Errorf("session: append message: %w", err)
+// appendDelta appends the messages added since the last save and, when
+// Bind/Unbind changed it, the binding. With neither pending it is a no-op.
+func (s *Session) appendDelta() error {
+	var records []sessionRecord
+	if len(s.Messages) > s.persisted {
+		s.stampContentUpdated()
+		for _, m := range s.Messages[s.persisted:] {
+			records = append(records, messageRecord(m))
 		}
+		// The append path never rewrites the meta line, so ContentUpdatedAt
+		// needs its own append-only record — the same "last one wins" pattern
+		// as title/lease/context_tokens — or a reload between now and this
+		// session's next full rewriteAll would see a stale or zero value and
+		// reintroduce the phantom-unread-dot bug this field exists to fix.
+		records = append(records, sessionRecord{Type: "content_updated_at", ContentUpdatedAt: s.ContentUpdatedAt})
 	}
-	// appendDelta never rewrites the meta line, so ContentUpdatedAt (set by
-	// Save just before this call) needs its own append-only record — the
-	// same "last one wins" pattern as title/lease/context_tokens — or a
-	// reload between now and this session's next full rewriteAll (the
-	// binding acquire/release around every turn does exactly that) would see
-	// a stale or zero value and reintroduce the phantom-unread-dot bug this
-	// field exists to fix.
-	if err := enc.Encode(sessionRecord{Type: "content_updated_at", ContentUpdatedAt: s.ContentUpdatedAt}); err != nil {
-		return fmt.Errorf("session: append content_updated_at: %w", err)
+	s.mu.Lock()
+	binding := s.bindingDirty
+	if binding {
+		records = append(records, sessionRecord{Type: "binding", BoundEntry: s.BoundEntry, BoundAt: s.BoundAt})
 	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("session: flush %s: %w", path, err)
+	s.mu.Unlock()
+	if len(records) == 0 {
+		return nil
+	}
+	if err := s.appendRecords(true, records...); err != nil {
+		return err
+	}
+	if binding {
+		s.mu.Lock()
+		s.bindingDirty = false
+		s.mu.Unlock()
 	}
 	s.persisted = len(s.Messages)
 	return nil
@@ -825,8 +901,12 @@ func (s *Session) appendDelta() error {
 // memory until the next Save loses it when the process restarts in between —
 // a model binding silently falls back to another endpoint, a strict permission
 // mode comes back interactive, a working directory and agent profile reset.
+//
+// A loaded session is never "before its first save": its header is on disk,
+// and a rewrite from a meta-only copy would erase the messages a turn has
+// appended since that copy was read.
 func (s *Session) persistMetaBeforeFirstSave() (bool, error) {
-	if s.persisted > 0 {
+	if s.persisted > 0 || s.loaded {
 		return false, nil
 	}
 	return true, s.rewriteAll()
@@ -848,14 +928,9 @@ func (s *Session) SetTitle(title string) error {
 		return err
 	}
 	if s.forceRewrite {
-		// The file ends in an incomplete tail (crash mid-append) or its prefix
-		// is stale (history rewrite): a raw append would corrupt it. Rewrite
-		// instead — rewriteAll folds the title into the meta header.
+		// The on-disk prefix is stale (history rewrite), so the file is due a
+		// rewrite anyway — rewriteAll folds the title into the meta header.
 		return s.rewriteAll()
-	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
 	}
 	// No O_CREATE: persisted > 0 means the transcript should already exist.
 	// If it doesn't (session deleted meanwhile, or the path resolves
@@ -863,15 +938,7 @@ func (s *Session) SetTitle(title string) error {
 	// outliving a test's HOME override), creating a file holding nothing but
 	// a title record would leave an orphan "session" in list views. Fail
 	// instead; a later turn retries title generation.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "title", Title: title}); err != nil {
-		return fmt.Errorf("session: append title: %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "title", Title: title})
 }
 
 // SetModelConfig binds the session to a config entry, identified by its model
@@ -896,20 +963,8 @@ func (s *Session) SetModelConfig(name, model string) error {
 		// reasoning as SetTitle.
 		return s.rewriteAll()
 	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "model_config", ModelConfig: name, Model: s.Model}); err != nil {
-		return fmt.Errorf("session: append model_config: %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "model_config", ModelConfig: name, Model: s.Model})
 }
 
 // SetWorkingDir records the session's working directory. Same persistence
@@ -929,20 +984,8 @@ func (s *Session) SetWorkingDir(dir string) error {
 	if s.forceRewrite {
 		return s.rewriteAll()
 	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "working_dir", WorkingDir: dir}); err != nil {
-		return fmt.Errorf("session: append working_dir: %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "working_dir", WorkingDir: dir})
 }
 
 // SetAgentID rebinds the session to a different agent profile. Only called
@@ -965,20 +1008,8 @@ func (s *Session) SetAgentID(id string) error {
 	if s.forceRewrite {
 		return s.rewriteAll()
 	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "agent_id", AgentID: id}); err != nil {
-		return fmt.Errorf("session: append agent_id: %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "agent_id", AgentID: id})
 }
 
 // SetPermissionMode records the session's own permission mode. Same
@@ -998,20 +1029,8 @@ func (s *Session) SetPermissionMode(mode string) error {
 	if s.forceRewrite {
 		return s.rewriteAll()
 	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "permission_mode", PermissionMode: mode}); err != nil {
-		return fmt.Errorf("session: append permission_mode: %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "permission_mode", PermissionMode: mode})
 }
 
 // SetComposedSystem freezes the fully-composed system prompt (base + env +
@@ -1044,20 +1063,8 @@ func (s *Session) SetComposedSystem(system, lean, model, cwd, sourceDirs string)
 	if s.forceRewrite {
 		return s.rewriteAll()
 	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "composed_system", ComposedSystem: system, ComposedLeanSystem: lean, ComposedForModel: model, ComposedForCWD: cwd, ComposedForSourceDirs: sourceDirs}); err != nil {
-		return fmt.Errorf("session: append composed_system: %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "composed_system", ComposedSystem: system, ComposedLeanSystem: lean, ComposedForModel: model, ComposedForCWD: cwd, ComposedForSourceDirs: sourceDirs})
 }
 
 // IsComposedFor reports whether the session's system prompt is already frozen
@@ -1092,19 +1099,7 @@ func (s *Session) ClearComposedSystem() error {
 	if s.forceRewrite {
 		return s.rewriteAll()
 	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "composed_system"}); err != nil {
-		return fmt.Errorf("session: append composed_system(clear): %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "composed_system"})
 }
 
 // SetLastContextTokens records the context-window fill (real input-token count)
@@ -1123,20 +1118,8 @@ func (s *Session) SetLastContextTokens(n int) error {
 	if s.forceRewrite {
 		return s.rewriteAll()
 	}
-	path, err := s.SavePath()
-	if err != nil {
-		return err
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("session: open %s: %w", path, err)
-	}
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(sessionRecord{Type: "context_tokens", LastContextTokens: n}); err != nil {
-		return fmt.Errorf("session: append context_tokens: %w", err)
-	}
-	return nil
+	return s.appendRecords(false, sessionRecord{Type: "context_tokens", LastContextTokens: n})
 }
 
 // DisplayTitle returns the label shown for the session in list views: the
@@ -1386,6 +1369,10 @@ func AttachmentPaths(s string) []string {
 	return paths
 }
 
+// warnedCorruptTranscripts keeps the skipped-record warning to once per file
+// per process: list views reload every session on each refresh.
+var warnedCorruptTranscripts sync.Map // path -> true
+
 // LoadSession reads ~/.octo/sessions/<id>.jsonl. id may be a bare session id,
 // an id with a .jsonl/.json suffix, or an absolute path to a transcript file.
 func LoadSession(id string) (*Session, error) {
@@ -1394,7 +1381,10 @@ func LoadSession(id string) (*Session, error) {
 		return nil, err
 	}
 
+	mu := transcriptLock(path)
+	mu.RLock()
 	data, err := os.ReadFile(path)
+	mu.RUnlock()
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("session %q not found", id)
@@ -1407,8 +1397,8 @@ func LoadSession(id string) (*Session, error) {
 	// or by a writer the read is racing. Drop the tail instead of failing the
 	// whole session: it is at most one message that was never fully committed.
 	// The tail bytes are still in the file, though, so a plain append would
-	// fuse them with the next record into one corrupt line — force the first
-	// Save of this Session to rewrite the file instead.
+	// fuse them with the next record into one corrupt line — the first append
+	// through this Session puts a newline in front instead (see tornTail).
 	droppedTail := false
 	if n := bytes.LastIndexByte(data, '\n'); n >= 0 {
 		if n+1 < len(data) {
@@ -1420,19 +1410,22 @@ func LoadSession(id string) (*Session, error) {
 		data = nil
 	}
 
-	s := &Session{}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	// A single message (e.g. a large tool_result) can exceed the default 64 KB
-	// line cap; allow up to 16 MB per line.
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
+	s := &Session{loaded: true}
+	skipped := 0
+	for len(data) > 0 {
+		n := bytes.IndexByte(data, '\n') // always found: data ends in '\n'
+		line := bytes.TrimSpace(data[:n])
+		data = data[n+1:]
 		if len(line) == 0 {
 			continue
 		}
 		var rec sessionRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
-			return nil, fmt.Errorf("session: parse %s: %w", path, err)
+			// One unreadable record must not cost the whole conversation:
+			// failing here made every list view drop the session, with the
+			// rest of its history intact on disk and no way to reach it.
+			skipped++
+			continue
 		}
 		switch rec.Type {
 		case "meta":
@@ -1456,6 +1449,9 @@ func LoadSession(id string) (*Session, error) {
 			s.InFlight = 0
 		case "title":
 			s.Title = rec.Title // last one wins
+		case "binding":
+			// Last one wins. An empty bound_entry is an unbind.
+			s.BoundEntry, s.BoundAt = rec.BoundEntry, rec.BoundAt
 		case "model_config":
 			s.ModelConfig = rec.ModelConfig // last one wins, like title
 			if rec.Model != "" {
@@ -1490,8 +1486,10 @@ func LoadSession(id string) (*Session, error) {
 			s.Goal = rec.Goal
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("session: read %s: %w", path, err)
+	if skipped > 0 {
+		if _, warned := warnedCorruptTranscripts.LoadOrStore(path, true); !warned {
+			slog.Warn("session: skipped unreadable transcript records", "path", path, "records", skipped)
+		}
 	}
 
 	if s.ID == "" {
@@ -1505,7 +1503,7 @@ func LoadSession(id string) (*Session, error) {
 		s.goalWallClockAt = time.Now()
 	}
 	s.persisted = len(s.Messages) // a resumed session continues appending
-	s.forceRewrite = droppedTail
+	s.tornTail = droppedTail
 	return s, nil
 }
 

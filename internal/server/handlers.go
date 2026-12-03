@@ -1533,12 +1533,18 @@ func (s *Server) handleUpdateSessionModel(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	alreadyBound := sess.BoundTo(agent.EntryWeb)
 
 	if ok, _, berr := s.acquireSessionBinding(id, agent.EntryWeb, false); !ok {
 		writeError(w, http.StatusConflict, berr.Error())
 		return
 	}
-	defer s.releaseSessionBinding(id, agent.EntryWeb)
+	if !alreadyBound {
+		// Release only a binding this request took. One that was already
+		// web's belongs to a running turn, which releases it when it winds
+		// down; dropping it here would unbind the session mid-turn.
+		defer s.releaseSessionBinding(id, agent.EntryWeb)
+	}
 
 	// Reload after acquiring the binding in case another process saved.
 	sess, err = agent.LoadSession(id)
@@ -1712,7 +1718,8 @@ func (s *Server) handleUpdateSessionPermissionMode(w http.ResponseWriter, r *htt
 		return
 	}
 
-	if _, err := agent.LoadSession(id); err != nil {
+	prior, err := agent.LoadSession(id)
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -1720,7 +1727,10 @@ func (s *Server) handleUpdateSessionPermissionMode(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusConflict, berr.Error())
 		return
 	}
-	defer s.releaseSessionBinding(id, agent.EntryWeb)
+	if !prior.BoundTo(agent.EntryWeb) {
+		// See handleUpdateSessionModel: never release a running turn's binding.
+		defer s.releaseSessionBinding(id, agent.EntryWeb)
+	}
 
 	// Reload after acquiring the binding in case another process saved.
 	sess, err := agent.LoadSession(id)
@@ -1896,7 +1906,8 @@ func (s *Server) handleUpdateSessionAgentProfile(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if _, err := agent.LoadSession(id); err != nil {
+	prior, err := agent.LoadSession(id)
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -1904,7 +1915,10 @@ func (s *Server) handleUpdateSessionAgentProfile(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusConflict, berr.Error())
 		return
 	}
-	defer s.releaseSessionBinding(id, agent.EntryWeb)
+	if !prior.BoundTo(agent.EntryWeb) {
+		// See handleUpdateSessionModel: never release a running turn's binding.
+		defer s.releaseSessionBinding(id, agent.EntryWeb)
+	}
 
 	// Reload after acquiring the binding in case another process saved.
 	sess, err := agent.LoadSession(id)

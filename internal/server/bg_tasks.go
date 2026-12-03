@@ -169,8 +169,7 @@ func (s *Server) kickIdleTurn(sessionID string, next func(*agent.Session) (strin
 	mu.Lock()
 	if s.turnRunning[sessionID] {
 		// The running turn owns the binding and releases it when it winds
-		// down. Releasing here would unbind it mid-turn, and the release's
-		// full rewrite would race that turn's own appends.
+		// down. Releasing here would unbind it mid-turn.
 		mu.Unlock()
 		return false
 	}
