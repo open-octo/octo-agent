@@ -1167,3 +1167,119 @@ func TestSave_LoadedMetaOnlyCopyOfDeletedSession(t *testing.T) {
 		t.Fatalf("model %q, %d messages; want the meta header and 1 message", re.Model, len(re.Messages))
 	}
 }
+
+// TestRewrite_KeepsSettingsAppendedByAnotherCopy: a turn's rewrite (first-turn
+// MarkHookStarted, compaction) writes that turn's in-memory state. Settings
+// changed mid-turn go through freshly loaded copies the turn never sees, so
+// the rewrite has to pick them up from the file or it erases them.
+func TestRewrite_KeepsSettingsAppendedByAnotherCopy(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	live := NewSession("m", "")
+	live.Messages = []Message{NewUserMessage("one")}
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	other, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	lease := time.Now().Add(time.Hour)
+	for name, err := range map[string]error{
+		"permission mode": other.SetPermissionMode("strict"),
+		"title":           other.SetTitle("renamed"),
+		"model":           other.SetModelConfig("endpoint::model-b", "model-b"),
+		"working dir":     other.SetWorkingDir("/work"),
+		"lease":           other.WriteLease(EntryWeb, lease),
+	} {
+		if err != nil {
+			t.Fatalf("set %s: %v", name, err)
+		}
+	}
+	other.Bind(EntryWeb, false)
+	if err := other.Save(); err != nil {
+		t.Fatalf("save binding: %v", err)
+	}
+
+	check := func(when string, s *Session) {
+		t.Helper()
+		holder, active := s.LeaseActive()
+		if s.PermissionMode != "strict" || s.Title != "renamed" || s.ModelConfig != "endpoint::model-b" ||
+			s.Model != "model-b" || s.WorkingDir != "/work" || s.BoundEntry != EntryWeb || !active || holder != EntryWeb {
+			t.Fatalf("%s: permission %q, title %q, model config %q, model %q, dir %q, bound %q, lease %q/%v",
+				when, s.PermissionMode, s.Title, s.ModelConfig, s.Model, s.WorkingDir, s.BoundEntry, holder, active)
+		}
+	}
+
+	// Two rewrites: the second starts from what the first adopted, with no
+	// record left in the file to rescue a value the first failed to adopt.
+	for _, when := range []string{"first rewrite", "second rewrite"} {
+		live.Messages = append(live.Messages, NewAssistantMessage("more"))
+		live.forceRewrite = true
+		if err := live.Save(); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		check(when+", in memory", live)
+		got, err := LoadSession(live.ID)
+		if err != nil {
+			t.Fatalf("%s: reload: %v", when, err)
+		}
+		check(when+", on disk", got)
+		if len(got.Messages) != len(live.Messages) {
+			t.Fatalf("%s: %d messages on disk, want %d", when, len(got.Messages), len(live.Messages))
+		}
+	}
+}
+
+// TestRewrite_OwnChangesBeatOlderRecords: the file wins a disagreement only
+// because whatever it holds that memory lacks is newer. Where this Session
+// made the latest change itself, a rewrite must not resurrect what it replaced.
+func TestRewrite_OwnChangesBeatOlderRecords(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	live := NewSession("m", "")
+	live.Messages = []Message{NewUserMessage("one")}
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	other, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := other.SetTitle("theirs"); err != nil {
+		t.Fatalf("set title: %v", err)
+	}
+	if err := other.SetLastContextTokens(4000); err != nil {
+		t.Fatalf("set context tokens: %v", err)
+	}
+	other.Bind(EntryWeb, false)
+	if err := other.Save(); err != nil {
+		t.Fatalf("save binding: %v", err)
+	}
+
+	// A Set* made while a rewrite is pending, a Bind not yet saved, and the
+	// direct reset /clear does to the context-token count.
+	live.forceRewrite = true
+	if err := live.SetTitle("mine"); err != nil {
+		t.Fatalf("set title: %v", err)
+	}
+	live.Bind(EntryCLI, true)
+	live.LastContextTokens = 0
+	if err := live.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	got, err := LoadSession(live.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got.Title != "mine" || got.BoundEntry != EntryCLI || got.LastContextTokens != 0 {
+		t.Fatalf("title %q, bound %q, context tokens %d; want mine, %s, 0",
+			got.Title, got.BoundEntry, got.LastContextTokens, EntryCLI)
+	}
+}

@@ -598,8 +598,9 @@ func TestGoal_MutationOnMetaOnlyTranscriptSurvivesReload(t *testing.T) {
 }
 
 func TestGoal_MutationWhileRewritePendingSurvivesNextSave(t *testing.T) {
-	// With forceRewrite pending the append path must stay hands-off; the goal
-	// rides the meta header of the next Save instead.
+	// A pending rewrite does not hold the goal back: it is appended at once
+	// (so it survives a restart before the next Save) and the rewrite then
+	// carries it in the meta header.
 	setTempHome(t)
 
 	s := NewSession("m", "")
@@ -612,16 +613,16 @@ func TestGoal_MutationWhileRewritePendingSurvivesNextSave(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Not on disk yet (append skipped)…
+	// On disk already…
 	got, err := LoadSession(s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := got.GoalSnapshot(); ok {
-		t.Fatal("goal should not have been appended onto an untrusted tail")
+	if g, ok := got.GoalSnapshot(); !ok || g.Objective != "pending goal" {
+		t.Fatalf("goal not persisted while a rewrite was pending: ok=%v goal=%+v", ok, g)
 	}
 
-	// …but the next Save rewrites the file with the goal in the meta header.
+	// …and still there once the next Save has rewritten the file.
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}

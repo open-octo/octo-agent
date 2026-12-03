@@ -535,18 +535,17 @@ func (s *Session) appendGoalRecordLocked() {
 }
 
 // appendRecordsLocked appends records to the transcript. When the file is
-// not on disk yet or is pending a rewrite, it does nothing: the meta header
-// written by the next Save carries the goal (and title), and appending to an
-// untrusted tail would corrupt the file. The on-disk check is by existence,
-// not persisted count — a meta-only transcript (saved before its first
-// message) has persisted == 0 but must still receive records, or a caller
-// that never Saves again loses the mutation (the SetModelConfig trap).
-// Errors are swallowed for the same reason the skip is safe: the in-memory
-// state is authoritative and the next rewrite folds it in.
+// not on disk yet it does nothing: the meta header written by the first Save
+// carries the goal (and title). The on-disk check is by existence, not
+// persisted count — a meta-only transcript (saved before its first message)
+// has persisted == 0 but must still receive records, or a caller that never
+// Saves again loses the mutation (the SetModelConfig trap). A pending rewrite
+// is no reason to skip either: the rewrite keeps the newest record of each
+// setting it finds in the file, so a title left only in memory would lose to
+// an older title record.
+// Errors are swallowed: the in-memory state is authoritative for the goal and
+// the next rewrite folds it in.
 func (s *Session) appendRecordsLocked(records ...sessionRecord) {
-	if s.forceRewrite {
-		return
-	}
 	path, err := s.SavePath()
 	if err != nil {
 		return
