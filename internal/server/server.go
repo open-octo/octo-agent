@@ -1239,11 +1239,8 @@ func (s *Server) acquireSessionBinding(id, entry string, steal bool) (bool, stri
 	bound := sess.BoundEntry
 	if bound == "" || bound == entry {
 		// Own it. Write back immediately so other processes see it — but only
-		// when the binding actually changes. Bind forces a full rewrite from
-		// the snapshot just loaded, and when we already own the session a turn
-		// of ours may be appending to the file right now (a mid-turn message
-		// after the cache lease lapsed): the rewrite would drop every round
-		// that turn appended after the load. Renewing the lease is an append.
+		// when the binding actually changes; when we already own the session
+		// there is nothing to record beyond renewing the lease.
 		if bound == "" {
 			sess.Bind(entry, false)
 			if err := sess.Save(); err != nil {
@@ -1303,6 +1300,30 @@ func (s *Server) canForceBind(id string, berr error) bool {
 	}
 	_, active := sess.LeaseActive()
 	return !active
+}
+
+// releaseBindingUnlessTurnRunning gives back a binding a request took for a
+// write of its own — a settings PATCH — unless a turn is running. Acquiring
+// succeeds when the entry already holds the session, so such a request cannot
+// tell its binding from a running turn's, and an unconditional release would
+// unbind that turn half way through. The turn releases it when it winds down.
+//
+// A failed TryLock counts as a turn: a REST turn holds the lock for its whole
+// run, and blocking on it would hang the request until that turn ended.
+//
+// One window stays open: a WS turn acquires the binding before it takes the
+// turn lock and marks itself running, so a release landing between those two
+// steps still unbinds it.
+func (s *Server) releaseBindingUnlessTurnRunning(id, entry string) {
+	mu := s.sessionTurnLock(id)
+	if !mu.TryLock() {
+		return
+	}
+	defer mu.Unlock()
+	if s.turnRunning[id] {
+		return
+	}
+	s.releaseSessionBinding(id, entry)
 }
 
 // releaseSessionBinding clears the binding when this process owns it. It

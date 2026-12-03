@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -557,13 +556,5 @@ func (s *Session) appendRecordsLocked(records ...sessionRecord) {
 			return // nothing on disk yet; the first Save writes the meta header
 		}
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	enc := json.NewEncoder(f)
-	for _, rec := range records {
-		_ = enc.Encode(rec)
-	}
+	_ = s.appendRecords(false, records...)
 }

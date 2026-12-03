@@ -163,3 +163,94 @@ func TestKickIdleTurn_RunningTurnKeepsBinding(t *testing.T) {
 		t.Fatalf("BoundEntry = %q, want the running turn's %q", got.BoundEntry, agent.EntryWeb)
 	}
 }
+
+// TestSettingsPatch_LeavesRunningTurnsBinding: a settings PATCH takes the
+// binding for its own write and gives it back — unless a turn is running. That
+// turn holds the same binding, and releasing it unbound the session mid-turn
+// and, while the release still rewrote the transcript from its own snapshot,
+// raced the turn's appends until the file no longer parsed and the session
+// dropped out of every list (#2759).
+func TestSettingsPatch_LeavesRunningTurnsBinding(t *testing.T) {
+	srv := groupTestServer(t)
+	if srv.turnRunning == nil {
+		srv.turnRunning = make(map[string]bool)
+	}
+
+	patches := []struct {
+		path string
+		body map[string]string
+	}{
+		{"permission_mode", map[string]string{"permission_mode": "strict"}},
+		{"model", map[string]string{"model_id": "another-model"}},
+	}
+	for _, p := range patches {
+		for _, tc := range []struct {
+			name      string
+			running   bool
+			wantBound string
+		}{
+			{"turn running", true, agent.EntryWeb},
+			// Bound on disk with no turn behind it — a freshly created
+			// session, or one a crash left bound — is the PATCH's to release.
+			{"idle", false, ""},
+		} {
+			t.Run(p.path+"/"+tc.name, func(t *testing.T) {
+				sess := agent.NewSession("stub-model", "")
+				sess.Messages = []agent.Message{agent.NewUserMessage("q"), {Role: agent.RoleAssistant, Content: "a"}}
+				sess.Bind(agent.EntryWeb, false)
+				if err := sess.Save(); err != nil {
+					t.Fatalf("save: %v", err)
+				}
+				mu := srv.sessionTurnLock(sess.ID)
+				mu.Lock()
+				srv.turnRunning[sess.ID] = tc.running
+				mu.Unlock()
+
+				rec, _ := doGroupReq(t, srv, http.MethodPatch, "/api/sessions/"+sess.ID+"/"+p.path, p.body)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("PATCH %s = %d: %s", p.path, rec.Code, rec.Body.String())
+				}
+
+				got, err := agent.LoadSession(sess.ID)
+				if err != nil {
+					t.Fatalf("load: %v", err)
+				}
+				if got.BoundEntry != tc.wantBound {
+					t.Errorf("BoundEntry = %q after the PATCH, want %q", got.BoundEntry, tc.wantBound)
+				}
+				if len(got.Messages) != 2 {
+					t.Errorf("%d messages after the PATCH, want 2", len(got.Messages))
+				}
+			})
+		}
+	}
+}
+
+// TestSettingsPatch_DoesNotWaitForRESTTurn: a REST turn holds the session's
+// turn lock for its whole run. The PATCH must neither block on it nor release
+// that turn's binding.
+func TestSettingsPatch_DoesNotWaitForRESTTurn(t *testing.T) {
+	srv := groupTestServer(t)
+	sess := agent.NewSession("stub-model", "")
+	sess.Messages = []agent.Message{agent.NewUserMessage("q")}
+	sess.Bind(agent.EntryWeb, false)
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	mu := srv.sessionTurnLock(sess.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	rec, _ := doGroupReq(t, srv, http.MethodPatch, "/api/sessions/"+sess.ID+"/permission_mode",
+		map[string]string{"permission_mode": "strict"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH permission_mode = %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := agent.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got.BoundEntry != agent.EntryWeb {
+		t.Errorf("BoundEntry = %q, want the REST turn's binding left in place", got.BoundEntry)
+	}
+}

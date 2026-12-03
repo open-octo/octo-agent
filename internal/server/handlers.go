@@ -1159,9 +1159,8 @@ func (s *Server) handleEditMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The rerun is a Web turn like any other and must own the binding while it
-	// writes the transcript: unbound, the next message sent mid-turn binds the
-	// session by rewriting the file from its own snapshot, dropping the rounds
-	// this turn appended since. Taken only now, after the interrupted turn's
+	// writes the transcript, or another entry could take the session over
+	// mid-turn. Taken only now, after the interrupted turn's
 	// wind-down released its own.
 	if ok, _, berr := s.acquireSessionBinding(id, agent.EntryWeb, false); !ok {
 		mu.Unlock()
@@ -1538,7 +1537,7 @@ func (s *Server) handleUpdateSessionModel(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, berr.Error())
 		return
 	}
-	defer s.releaseSessionBinding(id, agent.EntryWeb)
+	defer s.releaseBindingUnlessTurnRunning(id, agent.EntryWeb)
 
 	// Reload after acquiring the binding in case another process saved.
 	sess, err = agent.LoadSession(id)
@@ -1720,7 +1719,7 @@ func (s *Server) handleUpdateSessionPermissionMode(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusConflict, berr.Error())
 		return
 	}
-	defer s.releaseSessionBinding(id, agent.EntryWeb)
+	defer s.releaseBindingUnlessTurnRunning(id, agent.EntryWeb)
 
 	// Reload after acquiring the binding in case another process saved.
 	sess, err := agent.LoadSession(id)
@@ -1904,7 +1903,7 @@ func (s *Server) handleUpdateSessionAgentProfile(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusConflict, berr.Error())
 		return
 	}
-	defer s.releaseSessionBinding(id, agent.EntryWeb)
+	defer s.releaseBindingUnlessTurnRunning(id, agent.EntryWeb)
 
 	// Reload after acquiring the binding in case another process saved.
 	sess, err := agent.LoadSession(id)
