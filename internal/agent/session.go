@@ -780,7 +780,9 @@ func (s *Session) rewriteAll() error {
 	// landing in between then sets it again and is appended by the next Save,
 	// where clearing afterwards would drop it.
 	s.mu.Lock()
+	ownBinding := s.bindingDirty
 	s.bindingDirty = false
+	boundEntry, boundAt := s.BoundEntry, s.BoundAt
 	s.mu.Unlock()
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -810,11 +812,29 @@ func (s *Session) rewriteAll() error {
 	// watch reads as "a session appeared" (see storeFingerprint).
 	mu := transcriptLock(path)
 	mu.Lock()
-	err = os.WriteFile(path, buf.Bytes(), 0o600)
+	// The file being replaced may hold settings another *Session appended
+	// since this one read it — a PATCH or a binding change made mid-turn
+	// through a freshly loaded copy. Re-emit them after the content, where
+	// they override the header on load like any appended record.
+	var foreign []sessionRecord
+	if old, rerr := os.ReadFile(path); rerr == nil {
+		foreign = s.foreignSettings(old, ownBinding, boundEntry, boundAt, leaseEntry, leaseExpires)
+		for _, rec := range foreign {
+			if err = enc.Encode(rec); err != nil {
+				break
+			}
+		}
+	}
+	if err == nil {
+		err = os.WriteFile(path, buf.Bytes(), 0o600)
+	}
 	if err == nil {
 		s.tornTail = false
 	}
 	mu.Unlock()
+	if err == nil {
+		s.adoptSettings(foreign)
+	}
 	if err != nil {
 		s.mu.Lock()
 		s.bindingDirty = true // not on disk after all; retry on the next Save
@@ -825,6 +845,110 @@ func (s *Session) rewriteAll() error {
 	s.forceRewrite = false
 	s.rewriteIsContent = false
 	return nil
+}
+
+// foreignSettings returns, for each setting kept as an appended record, the
+// last such record in a transcript's bytes whose value differs from this
+// Session's — the ones a rewrite from this Session's state would otherwise
+// erase.
+//
+// The file wins a disagreement because every Set* writes through at once: a
+// value on disk that memory lacks was put there by someone else, later. The
+// binding is the exception while this Session has an unsaved Bind/Unbind of
+// its own (ownBinding). Three record types are left out because memory is
+// the newer side for them: content_updated_at and context_tokens belong to
+// the turn doing the rewrite, and a running turn's goal is only ever changed
+// through its live Session.
+func (s *Session) foreignSettings(data []byte, ownBinding bool, boundEntry string, boundAt time.Time, leaseEntry string, leaseExpires time.Time) []sessionRecord {
+	last := map[string]sessionRecord{}
+	messagePrefix := []byte(`{"type":"message"`)
+	for len(data) > 0 {
+		line := data
+		if n := bytes.IndexByte(data, '\n'); n >= 0 {
+			line, data = data[:n], data[n+1:]
+		} else {
+			data = nil
+		}
+		if bytes.HasPrefix(line, messagePrefix) {
+			continue // the bulk of the file; not worth decoding to discard
+		}
+		var rec sessionRecord
+		if json.Unmarshal(line, &rec) != nil {
+			continue
+		}
+		switch rec.Type {
+		case "title", "model_config", "agent_id", "working_dir", "permission_mode", "composed_system", "binding", "lease":
+			last[rec.Type] = rec
+		}
+	}
+
+	var out []sessionRecord
+	for _, typ := range []string{"title", "model_config", "agent_id", "working_dir", "permission_mode", "composed_system", "binding", "lease"} {
+		rec, ok := last[typ]
+		if !ok {
+			continue
+		}
+		var same bool
+		switch typ {
+		case "title":
+			same = rec.Title == s.Title
+		case "model_config":
+			same = rec.ModelConfig == s.ModelConfig && (rec.Model == "" || rec.Model == s.Model)
+		case "agent_id":
+			same = rec.AgentID == s.AgentID
+		case "working_dir":
+			same = rec.WorkingDir == s.WorkingDir
+		case "permission_mode":
+			same = rec.PermissionMode == s.PermissionMode
+		case "composed_system":
+			same = rec.ComposedSystem == s.ComposedSystem && rec.ComposedLeanSystem == s.ComposedLeanSystem &&
+				rec.ComposedForModel == s.ComposedForModel && rec.ComposedForCWD == s.ComposedForCWD &&
+				rec.ComposedForSourceDirs == s.ComposedForSourceDirs
+		case "binding":
+			same = ownBinding || (rec.BoundEntry == boundEntry && rec.BoundAt.Equal(boundAt))
+		case "lease":
+			same = rec.LeaseEntry == leaseEntry && rec.LeaseExpires.Equal(leaseExpires)
+		}
+		if !same {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// adoptSettings brings this Session's fields in line with records a rewrite
+// carried over from the file, so its next rewrite starts from them.
+func (s *Session) adoptSettings(records []sessionRecord) {
+	for _, rec := range records {
+		switch rec.Type {
+		case "title":
+			s.Title = rec.Title
+		case "model_config":
+			s.ModelConfig = rec.ModelConfig
+			if rec.Model != "" {
+				s.Model = rec.Model
+			}
+		case "agent_id":
+			s.AgentID = rec.AgentID
+		case "working_dir":
+			s.WorkingDir = rec.WorkingDir
+		case "permission_mode":
+			s.PermissionMode = rec.PermissionMode
+		case "composed_system":
+			s.ComposedSystem, s.ComposedLeanSystem, s.ComposedForModel = rec.ComposedSystem, rec.ComposedLeanSystem, rec.ComposedForModel
+			s.ComposedForCWD, s.ComposedForSourceDirs = rec.ComposedForCWD, rec.ComposedForSourceDirs
+		case "binding":
+			s.mu.Lock()
+			if !s.bindingDirty { // a Bind/Unbind made during the write is newer still
+				s.BoundEntry, s.BoundAt = rec.BoundEntry, rec.BoundAt
+			}
+			s.mu.Unlock()
+		case "lease":
+			s.mu.Lock()
+			s.LeaseEntry, s.LeaseExpires = rec.LeaseEntry, rec.LeaseExpires
+			s.mu.Unlock()
+		}
+	}
 }
 
 // appendRecords appends records to the transcript in a single write, under
@@ -922,9 +1046,19 @@ func (s *Session) appendDelta() error {
 // A loaded session is never "before its first save": its header is on disk,
 // and a rewrite from a meta-only copy would erase the messages a turn has
 // appended since that copy was read.
+//
+// Nor is a session whose file exists, whatever it holds: the setting is then
+// appended as a record like any other. A rewrite here would put the new value
+// in the header and still carry over an older record of the same kind left by
+// another copy (see foreignSettings), which would win on the next load.
 func (s *Session) persistMetaBeforeFirstSave() (bool, error) {
 	if s.persisted > 0 || s.loaded {
 		return false, nil
+	}
+	if path, err := s.SavePath(); err == nil {
+		if _, err := os.Stat(path); err == nil {
+			return false, nil
+		}
 	}
 	return true, s.rewriteAll()
 }
@@ -943,11 +1077,6 @@ func (s *Session) SetTitle(title string) error {
 	s.Title = title
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
-	}
-	if s.forceRewrite {
-		// The on-disk prefix is stale (history rewrite), so the file is due a
-		// rewrite anyway — rewriteAll folds the title into the meta header.
-		return s.rewriteAll()
 	}
 	// No O_CREATE: persisted > 0 means the transcript should already exist.
 	// If it doesn't (session deleted meanwhile, or the path resolves
@@ -975,21 +1104,15 @@ func (s *Session) SetModelConfig(name, model string) error {
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
 	}
-	if s.forceRewrite {
-		// Stale or truncated on-disk prefix — fold into a full rewrite, same
-		// reasoning as SetTitle.
-		return s.rewriteAll()
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
 	return s.appendRecords(false, sessionRecord{Type: "model_config", ModelConfig: name, Model: s.Model})
 }
 
 // SetWorkingDir records the session's working directory. Same persistence
 // mechanics as SetModelConfig: append a record when the transcript is already
-// on disk so the change survives without rewriting the file, rewrite when the
-// on-disk prefix is stale, and write a meta-only transcript when nothing is
-// saved yet so the value survives a restart before the first turn. Setting the
-// dir already in place is a no-op.
+// on disk so the change survives without rewriting the file, and write a
+// meta-only transcript when nothing is saved yet so the value survives a
+// restart before the first turn. Setting the dir already in place is a no-op.
 func (s *Session) SetWorkingDir(dir string) error {
 	if dir == s.WorkingDir {
 		return nil
@@ -997,9 +1120,6 @@ func (s *Session) SetWorkingDir(dir string) error {
 	s.WorkingDir = dir
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
-	}
-	if s.forceRewrite {
-		return s.rewriteAll()
 	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
 	return s.appendRecords(false, sessionRecord{Type: "working_dir", WorkingDir: dir})
@@ -1010,10 +1130,9 @@ func (s *Session) SetWorkingDir(dir string) error {
 // agent_profile PATCH handler) — AgentID is otherwise fixed for the life of
 // the session once a turn has run against it. Same persistence mechanics as
 // SetWorkingDir: append a record when the transcript is already on disk so
-// the change survives without rewriting the file, rewrite when the on-disk
-// prefix is stale, and write a meta-only transcript when nothing is saved yet
-// so the value survives a restart before the first turn. Setting the id already
-// in place is a no-op.
+// the change survives without rewriting the file, and write a meta-only
+// transcript when nothing is saved yet so the value survives a restart before
+// the first turn. Setting the id already in place is a no-op.
 func (s *Session) SetAgentID(id string) error {
 	if id == s.AgentID {
 		return nil
@@ -1022,9 +1141,6 @@ func (s *Session) SetAgentID(id string) error {
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
 	}
-	if s.forceRewrite {
-		return s.rewriteAll()
-	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
 	return s.appendRecords(false, sessionRecord{Type: "agent_id", AgentID: id})
 }
@@ -1032,9 +1148,9 @@ func (s *Session) SetAgentID(id string) error {
 // SetPermissionMode records the session's own permission mode. Same
 // persistence mechanics as SetWorkingDir: append a record when the
 // transcript is already on disk so the change survives without rewriting
-// the file, rewrite when the on-disk prefix is stale, and write a meta-only
-// transcript when nothing is saved yet so the value survives a restart before
-// the first turn. Setting the mode already in place is a no-op.
+// the file, and write a meta-only transcript when nothing is saved yet so the
+// value survives a restart before the first turn. Setting the mode already in
+// place is a no-op.
 func (s *Session) SetPermissionMode(mode string) error {
 	if mode == s.PermissionMode {
 		return nil
@@ -1042,9 +1158,6 @@ func (s *Session) SetPermissionMode(mode string) error {
 	s.PermissionMode = mode
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
-	}
-	if s.forceRewrite {
-		return s.rewriteAll()
 	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
 	return s.appendRecords(false, sessionRecord{Type: "permission_mode", PermissionMode: mode})
@@ -1067,7 +1180,7 @@ func (s *Session) SetPermissionMode(mode string) error {
 // retargeted working directory) overwrites the freeze instead, since both are
 // baked into the prompt while the per-turn tools array and tool cwd are always
 // computed fresh — a stale freeze would silently drift out of sync with them.
-// Same append-or-rewrite persistence mechanics as SetPermissionMode.
+// Same persistence mechanics as SetPermissionMode.
 func (s *Session) SetComposedSystem(system, lean, model, cwd, sourceDirs string) error {
 	if s.IsComposedFor(model, cwd, sourceDirs) {
 		return nil
@@ -1076,9 +1189,6 @@ func (s *Session) SetComposedSystem(system, lean, model, cwd, sourceDirs string)
 	s.ComposedForCWD, s.ComposedForSourceDirs = cwd, sourceDirs
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
-	}
-	if s.forceRewrite {
-		return s.rewriteAll()
 	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
 	return s.appendRecords(false, sessionRecord{Type: "composed_system", ComposedSystem: system, ComposedLeanSystem: lean, ComposedForModel: model, ComposedForCWD: cwd, ComposedForSourceDirs: sourceDirs})
@@ -1101,7 +1211,7 @@ func (s *Session) IsComposedFor(model, cwd, sourceDirs string) bool {
 // the live layers — e.g. after a skill install/toggle the user wants this
 // session to pick up without starting a new one. Backs the /reload command.
 // Unlike SetComposedSystem this is NOT a no-op when already set: it exists
-// specifically to undo a previous freeze. Same append-or-rewrite persistence
+// specifically to undo a previous freeze. Same persistence
 // mechanics; the appended record's omitted (empty) fields mean "not frozen"
 // on replay, same as a session that has never taken a turn.
 func (s *Session) ClearComposedSystem() error {
@@ -1113,15 +1223,12 @@ func (s *Session) ClearComposedSystem() error {
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
 	}
-	if s.forceRewrite {
-		return s.rewriteAll()
-	}
 	return s.appendRecords(false, sessionRecord{Type: "composed_system"})
 }
 
 // SetLastContextTokens records the context-window fill (real input-token count)
 // as of the just-finished turn, so an idle/resumed session reports its true
-// usage without a live Agent. Same append-or-rewrite persistence mechanics as
+// usage without a live Agent. Same persistence mechanics as
 // SetPermissionMode; called once per turn, so an unchanged count is a no-op
 // (avoids a redundant append when the context didn't grow).
 func (s *Session) SetLastContextTokens(n int) error {
@@ -1131,9 +1238,6 @@ func (s *Session) SetLastContextTokens(n int) error {
 	s.LastContextTokens = n
 	if done, err := s.persistMetaBeforeFirstSave(); done {
 		return err
-	}
-	if s.forceRewrite {
-		return s.rewriteAll()
 	}
 	// No O_CREATE — see SetTitle: never materialise an orphan transcript.
 	return s.appendRecords(false, sessionRecord{Type: "context_tokens", LastContextTokens: n})
