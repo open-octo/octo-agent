@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"strings"
@@ -1092,5 +1093,77 @@ func TestConcurrentSettingsWritesDuringTurn(t *testing.T) {
 	}
 	if len(got.Messages) != len(live.Messages) {
 		t.Fatalf("on disk %d messages, the turn saved %d", len(got.Messages), len(live.Messages))
+	}
+}
+
+// TestLoadSession_KeepsCompleteTailMissingNewline: a tail that is a whole
+// record short only of its newline must load as that record. Dropped, it came
+// back on the load after the next append — the newline that append puts in
+// front of itself completes the line — as a message the turn never saw.
+func TestLoadSession_KeepsCompleteTailMissingNewline(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage("one"), NewAssistantMessage("two")}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+	raw, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, bytes.TrimSuffix(raw, []byte("\n")), 0o600); err != nil {
+		t.Fatalf("strip newline: %v", err)
+	}
+
+	got, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages = %d, want 2 (the unterminated record is complete)", len(got.Messages))
+	}
+	got.Messages = append(got.Messages, NewUserMessage("three"))
+	if err := got.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	re, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(re.Messages) != 3 || re.Messages[1].Content != "two" || re.Messages[2].Content != "three" {
+		t.Fatalf("reloaded messages = %+v, want one, two, three", re.Messages)
+	}
+}
+
+// TestSave_LoadedMetaOnlyCopyOfDeletedSession: a copy loaded as a meta-only
+// transcript appends rather than rewrites, but not onto a file deleted since —
+// that would leave a transcript with no meta header.
+func TestSave_LoadedMetaOnlyCopyOfDeletedSession(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("the-model", "")
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := DeleteSession(sess.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	got.Messages = []Message{NewUserMessage("one")}
+	if err := got.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	re, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if re.Model != "the-model" || len(re.Messages) != 1 {
+		t.Fatalf("model %q, %d messages; want the meta header and 1 message", re.Model, len(re.Messages))
 	}
 }

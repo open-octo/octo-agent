@@ -1302,6 +1302,30 @@ func (s *Server) canForceBind(id string, berr error) bool {
 	return !active
 }
 
+// releaseBindingUnlessTurnRunning gives back a binding a request took for a
+// write of its own — a settings PATCH — unless a turn is running. Acquiring
+// succeeds when the entry already holds the session, so such a request cannot
+// tell its binding from a running turn's, and an unconditional release would
+// unbind that turn half way through. The turn releases it when it winds down.
+//
+// A failed TryLock counts as a turn: a REST turn holds the lock for its whole
+// run, and blocking on it would hang the request until that turn ended.
+//
+// One window stays open: a WS turn acquires the binding before it takes the
+// turn lock and marks itself running, so a release landing between those two
+// steps still unbinds it.
+func (s *Server) releaseBindingUnlessTurnRunning(id, entry string) {
+	mu := s.sessionTurnLock(id)
+	if !mu.TryLock() {
+		return
+	}
+	defer mu.Unlock()
+	if s.turnRunning[id] {
+		return
+	}
+	s.releaseSessionBinding(id, entry)
+}
+
 // releaseSessionBinding clears the binding when this process owns it. It
 // reloads the session from disk first to avoid clobbering a binding set by
 // another process after the turn started. The turn lease is also cleared.

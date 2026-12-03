@@ -141,10 +141,10 @@ type Session struct {
 	// forceRewrite is set when SyncFrom observes that the source History was
 	// rewritten (compaction, repair, popLast): the on-disk prefix may no
 	// longer match Messages, so the next Save must rewrite the whole file.
-	// Cleared by a successful rewriteAll. Not serialized. Also set, for an
-	// unrelated reason, by MarkHookStarted — which implies no new content,
-	// which is why Save doesn't use this flag to decide whether to advance
-	// ContentUpdatedAt.
+	// Cleared by a successful rewriteAll. Not serialized. Also set by
+	// TruncateTo and, for an unrelated reason, by MarkHookStarted — which
+	// implies no new content, which is why Save doesn't use this flag to
+	// decide whether to advance ContentUpdatedAt.
 	forceRewrite bool
 
 	// loaded marks a Session read from disk by LoadSession, as opposed to one
@@ -686,7 +686,8 @@ func messageRecord(m Message) sessionRecord {
 // by SyncFrom (forceRewrite), or an in-memory list shorter than what's on disk
 // — the length check is kept as a belt-and-braces fallback for callers that
 // assign Messages directly instead of going through SyncFrom. With no new
-// messages and a trusted prefix, Save is a no-op, so per-event callers (the
+// messages, no pending Bind/Unbind and a trusted prefix, Save is a no-op, so
+// per-event callers (the
 // server persists mid-turn progress on every agent event) don't touch the
 // file at all between rounds.
 func (s *Session) Save() error {
@@ -712,6 +713,15 @@ func (s *Session) Save() error {
 			s.stampContentUpdated()
 		}
 		return s.rewriteAll()
+	}
+	if s.loaded && s.persisted == 0 {
+		// Loaded as a meta-only transcript and deleted since: appending would
+		// leave a file with no meta header, listed as a nameless session.
+		if path, err := s.SavePath(); err == nil {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				return s.rewriteAll()
+			}
+		}
 	}
 	return s.appendDelta()
 }
@@ -765,6 +775,13 @@ func (s *Session) rewriteAll() error {
 	}
 	// Encode before taking the transcript lock: metaRecord takes s.mu, and
 	// the lease path holds s.mu while it waits for the transcript lock.
+	//
+	// Clear bindingDirty before the header is encoded, not after: a Bind
+	// landing in between then sets it again and is appended by the next Save,
+	// where clearing afterwards would drop it.
+	s.mu.Lock()
+	s.bindingDirty = false
+	s.mu.Unlock()
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	if err := enc.Encode(s.metaRecord()); err != nil {
@@ -781,7 +798,6 @@ func (s *Session) rewriteAll() error {
 	// Re-emit an active lease after the meta+messages so it survives the rewrite.
 	s.mu.Lock()
 	leaseEntry, leaseExpires := s.LeaseEntry, s.LeaseExpires
-	s.bindingDirty = false // the meta header just encoded carries the binding
 	s.mu.Unlock()
 	if leaseEntry != "" && !leaseExpires.IsZero() && time.Now().Before(leaseExpires) {
 		if err := enc.Encode(sessionRecord{Type: "lease", LeaseEntry: leaseEntry, LeaseExpires: leaseExpires}); err != nil {
@@ -874,18 +890,19 @@ func (s *Session) appendDelta() error {
 	binding := s.bindingDirty
 	if binding {
 		records = append(records, sessionRecord{Type: "binding", BoundEntry: s.BoundEntry, BoundAt: s.BoundAt})
+		s.bindingDirty = false
 	}
 	s.mu.Unlock()
 	if len(records) == 0 {
 		return nil
 	}
 	if err := s.appendRecords(true, records...); err != nil {
+		if binding {
+			s.mu.Lock()
+			s.bindingDirty = true // not on disk after all; retry on the next Save
+			s.mu.Unlock()
+		}
 		return err
-	}
-	if binding {
-		s.mu.Lock()
-		s.bindingDirty = false
-		s.mu.Unlock()
 	}
 	s.persisted = len(s.Messages)
 	return nil
@@ -1399,15 +1416,18 @@ func LoadSession(id string) (*Session, error) {
 	// The tail bytes are still in the file, though, so a plain append would
 	// fuse them with the next record into one corrupt line — the first append
 	// through this Session puts a newline in front instead (see tornTail).
+	//
+	// A tail that is a whole record short only of its newline is kept, not
+	// dropped: that same newline turns it into a readable line, so dropping
+	// it here would have the message reappear on the next load.
 	droppedTail := false
-	if n := bytes.LastIndexByte(data, '\n'); n >= 0 {
-		if n+1 < len(data) {
-			droppedTail = true
+	if n := bytes.LastIndexByte(data, '\n'); n+1 < len(data) {
+		droppedTail = true
+		if json.Valid(data[n+1:]) {
+			data = append(data[:len(data):len(data)], '\n')
+		} else {
+			data = data[:n+1]
 		}
-		data = data[:n+1]
-	} else {
-		droppedTail = len(data) > 0
-		data = nil
 	}
 
 	s := &Session{loaded: true}

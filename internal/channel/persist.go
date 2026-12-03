@@ -189,10 +189,8 @@ func (s *Session) Persist() error {
 // caller's log instead of vanishing). Returns true when the placeholder was
 // replaced.
 //
-// Durability: on a transcript that already carries messages SetTitle appends
-// a title record itself; on a meta-only store (no turn persisted yet) the
-// title rides the caller's next Persist, which folds it into the meta header
-// — the server's channel persist closure always adopts right before Persist.
+// Durability: SetTitle persists the title itself — an appended title record
+// on a transcript already on disk, the meta header on one not yet written.
 func (s *Session) AdoptGeneratedTitle(title string) (bool, error) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
