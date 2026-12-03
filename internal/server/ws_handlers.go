@@ -2021,9 +2021,8 @@ func (s *Server) releaseTitleGeneration(sessionID string) {
 }
 
 // storePendingTitle hands a title generated mid-turn to the turn goroutine
-// rather than writing it from the generation goroutine: a title appended there
-// is lost if the turn then rewrites the file from its own snapshot (rewriteAll
-// writes the turn's in-memory state). The turn goroutine persists the stored title at its
+// rather than writing it from the generation goroutine, which would touch the
+// turn's *Session from a second goroutine. The turn goroutine persists the stored title at its
 // end-of-turn adoption step (see doAgentTurn), on its single serialized write
 // path.
 func (s *Server) storePendingTitle(sessionID, title string) {
