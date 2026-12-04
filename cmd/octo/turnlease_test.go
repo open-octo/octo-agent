@@ -173,7 +173,7 @@ func TestSessionWrite_ClaimsBackAnUnboundSession(t *testing.T) {
 func TestCheckSessionOwnership(t *testing.T) {
 	wantTaken := func(t *testing.T, sess *agent.Session, by string) {
 		t.Helper()
-		_, err := checkSessionOwnership(sess, agent.EntryTUI)
+		_, err := checkSessionOwnership(sess, agent.EntryTUI, time.Time{})
 		var taken *errSessionTakenOver
 		if !errors.As(err, &taken) {
 			t.Fatalf("err = %v, want a takeover", err)
@@ -184,7 +184,7 @@ func TestCheckSessionOwnership(t *testing.T) {
 	}
 	wantOurs := func(t *testing.T, sess *agent.Session, wantUnclaimed bool) {
 		t.Helper()
-		unclaimed, err := checkSessionOwnership(sess, agent.EntryTUI)
+		unclaimed, err := checkSessionOwnership(sess, agent.EntryTUI, time.Time{})
 		if err != nil || unclaimed != wantUnclaimed {
 			t.Fatalf("unclaimed=%v err=%v, want unclaimed=%v and no error", unclaimed, err, wantUnclaimed)
 		}
@@ -198,7 +198,7 @@ func TestCheckSessionOwnership(t *testing.T) {
 		sess := boundSession(t, agent.EntryTUI)
 		otherEntry(t, sess.ID, func(o *agent.Session) { o.Bind(agent.EntryWeb, true) })
 		wantTaken(t, sess, agent.EntryWeb)
-		_, err := checkSessionOwnership(sess, agent.EntryTUI)
+		_, err := checkSessionOwnership(sess, agent.EntryTUI, time.Time{})
 		if !strings.Contains(err.Error(), "octo -c "+sess.ShortID()+" --take-over") {
 			t.Fatalf("message does not say how to take the session back: %q", err.Error())
 		}
@@ -245,7 +245,7 @@ func TestCheckSessionOwnership(t *testing.T) {
 			o.Messages = append(o.Messages, agent.NewAssistantMessage("from the other terminal"))
 		})
 		wantTaken(t, sess, agent.EntryTUI)
-		_, err := checkSessionOwnership(sess, agent.EntryTUI)
+		_, err := checkSessionOwnership(sess, agent.EntryTUI, time.Time{})
 		if !strings.Contains(err.Error(), "another terminal window") {
 			t.Fatalf("message = %q, want it to name another terminal window", err.Error())
 		}
@@ -309,6 +309,7 @@ func tuiOnSession(sess *agent.Session, noSave bool) *tuiModel {
 	isolateTestInputHistory()
 	a := agent.New(&stubSender{reply: "ok"}, "m")
 	a.History = sess.ToHistory()
+	a.GoalAcct = sess
 	m := newTUIModel(replConfig{a: a, session: sess, noSave: noSave})
 	m.sink = &tuiSink{prog: &fakeProg{}}
 	return m
@@ -332,8 +333,14 @@ func TestTUI_RefusesATurnOnATakenSession(t *testing.T) {
 	before, _ := os.ReadFile(mustPath(t, sess))
 	m.queue = []pendingItem{{text: "queued behind it"}}
 
-	m.startTurnEchoRestore("hello", "hello", "hello")
+	m.loopActive = true
+	if cmd := m.startTurnEchoRestore("hello", "hello", "hello"); cmd == nil {
+		t.Fatal("nothing printed for a refused turn")
+	}
 
+	if m.loopActive {
+		t.Fatal("a loop was left armed to wake up to the same refusal")
+	}
 	if m.turnRunning || m.sessionWrite != nil {
 		t.Fatalf("a turn was started: turnRunning=%v", m.turnRunning)
 	}
@@ -436,4 +443,198 @@ func TestTUI_NoSaveWritesNothing(t *testing.T) {
 	if after, _ := os.ReadFile(mustPath(t, sess)); string(before) != string(after) {
 		t.Fatal("--no-save wrote to the transcript")
 	}
+}
+
+// TestTUI_RefusalIsNeverSilentForTheUser: a skill, /init or a goal starts a
+// turn with a label for an echo and no text to restore. With the notice
+// already on screen such a turn was refused without a word — the input box
+// emptied and nothing happened.
+func TestTUI_RefusalIsNeverSilentForTheUser(t *testing.T) {
+	m := tuiOnSession(takenByWeb(t), false)
+	m.claimSessionWrite(false) // the notice is on screen
+	m.printlnBuf = nil
+
+	if cmd := m.startTurnEchoRestore("the expanded skill prompt", "/myskill", ""); cmd == nil {
+		t.Fatal("a turn the user asked for was refused without a notice")
+	}
+	if cmd := m.startTurnEcho("<system-reminder>a background notice</system-reminder>", ""); cmd != nil {
+		t.Fatal("the notice was repeated for a turn nobody asked for")
+	}
+}
+
+// TestSessionWrite_RefusesWhileAnotherTerminalIsMidTurn: a second terminal on
+// the same session carries the same entry name, and its turn has saved
+// nothing yet, so neither the owner nor the content gives it away. Its lease
+// does. This process's own lease must not.
+func TestSessionWrite_RefusesWhileAnotherTerminalIsMidTurn(t *testing.T) {
+	sess := boundSession(t, agent.EntryTUI)
+	theirs := mustBegin(t, loadFromDisk(t, sess.ID)) // the other terminal's turn
+	defer theirs.End()
+
+	_, err := beginSessionWrite(sess, agent.EntryTUI)
+	var taken *errSessionTakenOver
+	if !errors.As(err, &taken) || taken.owner != agent.EntryTUI {
+		t.Fatalf("err = %v, want a refusal naming another terminal", err)
+	}
+	if _, err := checkSessionOwnership(loadFromDisk(t, sess.ID), agent.EntryTUI, theirs.held()); err != nil {
+		t.Fatalf("a process was refused over its own lease: %v", err)
+	}
+}
+
+// TestSessionWrite_KeepsRenewingAnUnboundSession: unbound is not somebody
+// else's. A second terminal exiting unbinds the session on disk; that must not
+// end the renewal of a turn still running here.
+func TestSessionWrite_KeepsRenewingAnUnboundSession(t *testing.T) {
+	sess := boundSession(t, agent.EntryTUI)
+	prevLease, prevRenew := turnLease, turnLeaseRenew
+	turnLease, turnLeaseRenew = time.Second, 100*time.Millisecond
+	t.Cleanup(func() { turnLease, turnLeaseRenew = prevLease, prevRenew })
+
+	w := mustBegin(t, sess)
+	defer w.End()
+	otherEntry(t, sess.ID, func(o *agent.Session) { o.Unbind(agent.EntryTUI) })
+	time.Sleep(2*turnLease + turnLease/2)
+	if _, active := leaseOnDisk(t, sess.ID); !active {
+		t.Fatal("the lease lapsed once the session read as unbound")
+	}
+}
+
+// TestCheckSessionOwnership_TranscriptWithoutContentMarkers: a transcript
+// from before ContentUpdatedAt has neither marker to compare. The message
+// count stands in.
+func TestCheckSessionOwnership_TranscriptWithoutContentMarkers(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	dir, err := agent.SessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "20250101-000000-0badcafe"
+	path := dir + string(os.PathSeparator) + id + ".jsonl"
+	old := `{"type":"meta","id":"` + id + `","created_at":"2025-01-01T00:00:00Z","model":"m","bound_entry":"tui"}` + "\n" +
+		`{"type":"message","message":{"role":"user","content":"q"}}` + "\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sess := loadFromDisk(t, id)
+	if !sess.ContentUpdatedAt.IsZero() {
+		t.Fatalf("setup: the hand-written transcript has a content marker")
+	}
+	if _, err := checkSessionOwnership(sess, agent.EntryTUI, time.Time{}); err != nil {
+		t.Fatalf("untouched legacy transcript refused: %v", err)
+	}
+
+	more := old + `{"type":"message","message":{"role":"assistant","content":"from elsewhere"}}` + "\n"
+	if err := os.WriteFile(path, []byte(more), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var taken *errSessionTakenOver
+	if _, err := checkSessionOwnership(sess, agent.EntryTUI, time.Time{}); !errors.As(err, &taken) {
+		t.Fatalf("err = %v, want a takeover: the transcript grew a message", err)
+	}
+}
+
+// lapseAndTakeOver is the lease lapsing mid-turn (the machine slept) and the
+// web taking the session and running a turn of its own.
+func lapseAndTakeOver(t *testing.T, id string) {
+	t.Helper()
+	otherEntry(t, id, func(o *agent.Session) {
+		_ = o.ClearLease()
+		o.Bind(agent.EntryWeb, true)
+		o.Messages = append(o.Messages, agent.NewUserMessage("web q"), agent.NewAssistantMessage("web a"))
+	})
+}
+
+// TestTUI_DoesNotSaveATurnOverAMidTurnTakeover: the save that ends a turn
+// must look again. With the session taken while the turn ran, saving wrote
+// this turn after the other entry's — or over them, when the save was a
+// rewrite.
+func TestTUI_DoesNotSaveATurnOverAMidTurnTakeover(t *testing.T) {
+	sess := boundSession(t, agent.EntryTUI)
+	m := tuiOnSession(sess, false)
+	if !m.claimSessionWrite(true) {
+		t.Fatal("claim refused on our own session")
+	}
+	lapseAndTakeOver(t, sess.ID)
+	before, _ := os.ReadFile(mustPath(t, sess))
+
+	m.a.History.Append(agent.NewAssistantMessage("tui reply"))
+	sess.MarkHookStarted() // makes the save a full rewrite, as a first turn's is
+	m.printlnBuf = nil
+	m.handleTurnFinished(nil)
+
+	if after, _ := os.ReadFile(mustPath(t, sess)); string(before) != string(after) {
+		t.Fatal("the turn was saved into a session taken over while it ran")
+	}
+	if n := len(loadFromDisk(t, sess.ID).Messages); n != 3 {
+		t.Fatalf("%d messages on disk, want the other entry's 3 intact", n)
+	}
+}
+
+// TestTUI_GoalCommandsDoNotWriteATakenSession: a goal set from a displaced
+// window would steer the session the other entry is running.
+func TestTUI_GoalCommandsDoNotWriteATakenSession(t *testing.T) {
+	sess := takenByWeb(t)
+	m := tuiOnSession(sess, false)
+	if !m.goalsWired() {
+		t.Skip("goals not wired in this build")
+	}
+	before, _ := os.ReadFile(mustPath(t, sess))
+
+	m.dispatchGoal("ship it")
+	if after, _ := os.ReadFile(mustPath(t, sess)); string(before) != string(after) {
+		t.Fatal("/goal wrote to a session another entry owns")
+	}
+	if _, ok := sess.GoalSnapshot(); ok {
+		t.Fatal("/goal set a goal on a session another entry owns")
+	}
+}
+
+// TestSaveOnExit covers the TUI's last write.
+func TestSaveOnExit(t *testing.T) {
+	t.Run("saves and releases its own session", func(t *testing.T) {
+		sess := boundSession(t, agent.EntryTUI)
+		m := tuiOnSession(sess, false)
+		m.a.History.Append(agent.NewAssistantMessage("a"))
+
+		if taken, err := saveOnExit(sess, m.a, nil); taken != nil || err != nil {
+			t.Fatalf("taken=%v err=%v", taken, err)
+		}
+		onDisk := loadFromDisk(t, sess.ID)
+		if onDisk.Owner() != "" || len(onDisk.Messages) != 2 {
+			t.Fatalf("owner %q, %d messages; want unbound with the history saved", onDisk.Owner(), len(onDisk.Messages))
+		}
+	})
+
+	// Saving would put this window's history over the other entry's;
+	// unbinding would release a binding that is not this window's.
+	t.Run("leaves a taken session alone", func(t *testing.T) {
+		sess := takenByWeb(t)
+		m := tuiOnSession(sess, false)
+		m.a.History.Append(agent.NewAssistantMessage("only in this window"))
+		before, _ := os.ReadFile(mustPath(t, sess))
+
+		taken, err := saveOnExit(sess, m.a, nil)
+		if taken == nil || err != nil {
+			t.Fatalf("taken=%v err=%v, want the takeover reported", taken, err)
+		}
+		if after, _ := os.ReadFile(mustPath(t, sess)); string(before) != string(after) {
+			t.Fatal("exit wrote to a session another entry owns")
+		}
+	})
+
+	// The window closed with a turn still running.
+	t.Run("gives up the lease of a turn in flight", func(t *testing.T) {
+		sess := boundSession(t, agent.EntryTUI)
+		m := tuiOnSession(sess, false)
+		w := mustBegin(t, sess)
+
+		if taken, err := saveOnExit(sess, m.a, w); taken != nil || err != nil {
+			t.Fatalf("taken=%v err=%v: a process refused over its own lease", taken, err)
+		}
+		if holder, active := leaseOnDisk(t, sess.ID); active {
+			t.Fatalf("lease still held by %q after exit", holder)
+		}
+	})
 }

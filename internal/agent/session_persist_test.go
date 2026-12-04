@@ -1463,3 +1463,58 @@ func TestRewrite_FallsBackWhenStagingIsNotPermitted(t *testing.T) {
 		t.Fatalf("messages = %d, want 1", len(got.Messages))
 	}
 }
+
+// TestReadSessionState_MatchesLoadSession: the state read skips the messages
+// but must agree with a full load on everything it reports, wherever in the
+// transcript the deciding record sits.
+func TestReadSessionState_MatchesLoadSession(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage("one"), NewAssistantMessage("two")}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	check := func(when string) {
+		t.Helper()
+		full, err := LoadSession(sess.ID)
+		if err != nil {
+			t.Fatalf("%s: load: %v", when, err)
+		}
+		got, err := ReadSessionState(sess.ID)
+		if err != nil {
+			t.Fatalf("%s: read state: %v", when, err)
+		}
+		want := SessionState{
+			Owner: full.BoundEntry, LeaseEntry: full.LeaseEntry, LeaseExpires: full.LeaseExpires,
+			HistoryEpoch: full.HistoryEpoch, ContentUpdatedAt: full.ContentUpdatedAt, Messages: len(full.Messages),
+		}
+		if got.Owner != want.Owner || got.LeaseEntry != want.LeaseEntry || !got.LeaseExpires.Equal(want.LeaseExpires) ||
+			got.HistoryEpoch != want.HistoryEpoch || !got.ContentUpdatedAt.Equal(want.ContentUpdatedAt) || got.Messages != want.Messages {
+			t.Fatalf("%s: state %+v, full load says %+v", when, got, want)
+		}
+	}
+	check("fresh")
+
+	sess.Bind(EntryTUI, false)
+	sess.Messages = append(sess.Messages, NewUserMessage("three"))
+	if err := sess.Save(); err != nil { // appended binding + content marker
+		t.Fatalf("save: %v", err)
+	}
+	if err := sess.WriteLease(EntryTUI, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("lease: %v", err)
+	}
+	check("appended records")
+
+	sess.TruncateTo(1) // a destructive rewrite: the epoch moves into the header
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	check("rewritten")
+
+	if _, err := ReadSessionState("no-such-session"); err == nil {
+		t.Fatal("state of a missing session read without error")
+	}
+}

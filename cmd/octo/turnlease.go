@@ -47,7 +47,8 @@ func (e *errSessionTakenOver) Error() string {
 //
 // entry is this process's own entry, passed in rather than read from the
 // Session: a rewrite adopts whatever binding it finds on disk into the
-// Session's fields, so after a takeover those name the new owner.
+// Session's fields, so after a takeover those name the new owner. ownLease is
+// the expiry of the lease this process holds right now, zero if none.
 //
 // A lease only refuses a takeover while a turn runs. Between turns the Web UI
 // or an IM channel may take the session, run turns of its own and let go
@@ -56,12 +57,17 @@ func (e *errSessionTakenOver) Error() string {
 // conversation missing those turns, write the result after them, and drop them
 // on its next rewrite.
 //
-// "Written to since" is judged by the transcript's own content markers —
-// HistoryEpoch moves on a destructive rewrite, ContentUpdatedAt on any change
-// to the messages — and only when the file is AHEAD of this process: a save of
-// this process's that failed leaves its memory ahead instead, which is not a
-// takeover. Transcripts older than ContentUpdatedAt fall back to the count.
-func checkSessionOwnership(sess *agent.Session, entry string) (unclaimed bool, err error) {
+// The session counts as taken when the transcript
+//   - names another owner;
+//   - carries a live lease of this entry's that this process did not write:
+//     a second terminal is mid-turn, with nothing saved yet to show for it;
+//   - has been written to since. That is judged by its own content markers —
+//     HistoryEpoch moves on a destructive rewrite, ContentUpdatedAt on any
+//     change to the messages — and only when the file is AHEAD of this
+//     process: a save of this process's that failed leaves its memory ahead
+//     instead, which is not a takeover. Transcripts older than
+//     ContentUpdatedAt fall back to the message count.
+func checkSessionOwnership(sess *agent.Session, entry string, ownLease time.Time) (unclaimed bool, err error) {
 	if sess == nil || entry == "" {
 		return false, nil
 	}
@@ -72,19 +78,26 @@ func checkSessionOwnership(sess *agent.Session, entry string) (unclaimed bool, e
 	if _, serr := os.Stat(path); serr != nil {
 		return false, nil // not saved yet: nobody else can have it
 	}
-	onDisk, lerr := agent.LoadSession(sess.ID)
+	onDisk, lerr := agent.ReadSessionState(sess.ID)
 	if lerr != nil {
 		return false, nil // unreadable is not evidence of a takeover
 	}
-	owner := onDisk.Owner()
+	taken := &errSessionTakenOver{owner: onDisk.Owner, self: entry, id: sess.ShortID()}
+	if onDisk.Owner != "" && onDisk.Owner != entry {
+		return false, taken
+	}
+	if onDisk.LeaseEntry == entry && time.Now().Before(onDisk.LeaseExpires) && !onDisk.LeaseExpires.Equal(ownLease) {
+		taken.owner = entry
+		return false, taken
+	}
 	ahead := onDisk.HistoryEpoch > sess.HistoryEpoch || onDisk.ContentUpdatedAt.After(sess.ContentUpdatedAt)
 	if onDisk.ContentUpdatedAt.IsZero() && sess.ContentUpdatedAt.IsZero() {
-		ahead = ahead || len(onDisk.Messages) > len(sess.Messages)
+		ahead = ahead || onDisk.Messages > len(sess.Messages)
 	}
-	if (owner != "" && owner != entry) || ahead {
-		return false, &errSessionTakenOver{owner: owner, self: entry, id: sess.ShortID()}
+	if ahead {
+		return false, taken
 	}
-	return owner == "", nil
+	return onDisk.Owner == "", nil
 }
 
 // sessionWrite is one stretch during which this process writes its session —
@@ -113,7 +126,7 @@ type sessionWrite struct {
 // A session not on disk yet gets no lease: nothing else can see it, and a
 // lease record would create its transcript with no meta header.
 func beginSessionWrite(sess *agent.Session, entry string) (*sessionWrite, error) {
-	unclaimed, err := checkSessionOwnership(sess, entry)
+	unclaimed, err := checkSessionOwnership(sess, entry, time.Time{})
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +143,11 @@ func beginSessionWrite(sess *agent.Session, entry string) (*sessionWrite, error)
 		// Released without being used, or never published (a failed save on
 		// resume). Put this process's binding on disk: the lease means nothing
 		// to another entry on a session that reads as free.
-		sess.Bind(entry, false)
+		// steal: the Session's own fields may name whoever a rewrite found
+		// on disk earlier; the file, which is the authority, names nobody.
+		if res, _, _ := sess.Bind(entry, true); res == agent.Rejected {
+			return w, nil
+		}
 		if err := sess.Save(); err != nil {
 			return w, nil
 		}
@@ -154,10 +171,21 @@ func (w *sessionWrite) writeLease() bool {
 	return true
 }
 
-// renew extends the lease until End, or until the transcript names another
-// owner — after a takeover that did go through (the lease lapsed across a
-// suspend, say) the lease on disk is the new owner's. A transcript that cannot
-// be read just now is tried again on the next tick.
+// held returns the expiry of the lease this stretch last wrote; zero if none.
+func (w *sessionWrite) held() time.Time {
+	if w == nil {
+		return time.Time{}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.expires
+}
+
+// renew extends the lease until StopRenewing, or until the transcript names
+// another owner — after a takeover that did go through (the lease lapsed
+// across a suspend, say) the lease on disk is the new owner's. A transcript
+// that cannot be read just now, or reads as unbound, is tried again on the
+// next tick: neither says the session is somebody else's.
 func (w *sessionWrite) renew() {
 	defer close(w.done)
 	t := time.NewTicker(turnLeaseRenew)
@@ -167,11 +195,11 @@ func (w *sessionWrite) renew() {
 		case <-w.stop:
 			return
 		case <-t.C:
-			onDisk, err := agent.LoadSession(w.sess.ID)
+			onDisk, err := agent.ReadSessionState(w.sess.ID)
 			if err != nil {
 				continue
 			}
-			if onDisk.Owner() != w.entry {
+			if onDisk.Owner != "" && onDisk.Owner != w.entry {
 				return
 			}
 			w.writeLease()
@@ -179,23 +207,58 @@ func (w *sessionWrite) renew() {
 	}
 }
 
+// StopRenewing halts the renewal, leaving the lease in place, so that held()
+// is final and the transcript can be checked against it. Idempotent.
+func (w *sessionWrite) StopRenewing() {
+	if w == nil || w.stop == nil {
+		return
+	}
+	select {
+	case <-w.stop:
+	default:
+		close(w.stop)
+	}
+	<-w.done
+}
+
 // End stops renewing and clears the lease — if the lease on disk is still the
 // one this stretch wrote. Another owner's, or another terminal's on the same
-// entry, is left alone.
+// entry, is left alone. Safe on a nil receiver and to call twice.
 func (w *sessionWrite) End() {
 	if w == nil || w.stop == nil {
 		return
 	}
-	close(w.stop)
-	<-w.done
-	w.mu.Lock()
-	expires := w.expires
-	w.mu.Unlock()
-	onDisk, err := agent.LoadSession(w.sess.ID)
-	if err != nil || onDisk.Owner() != w.entry {
+	w.StopRenewing()
+	expires := w.held()
+	if expires.IsZero() {
+		return
+	}
+	onDisk, err := agent.ReadSessionState(w.sess.ID)
+	if err != nil || (onDisk.Owner != "" && onDisk.Owner != w.entry) {
 		return
 	}
 	if onDisk.LeaseEntry == w.entry && onDisk.LeaseExpires.Equal(expires) {
 		_ = w.sess.ClearLease()
 	}
+	w.mu.Lock()
+	w.expires = time.Time{}
+	w.mu.Unlock()
+}
+
+// saveOnExit is the TUI's last write: the final save, and the release of its
+// binding. w is the stretch still open if the window was closed mid-turn.
+//
+// Taken over while this window sat idle, the transcript and the binding on it
+// are the other entry's: saving would write this process's history over
+// theirs, and unbinding would release a binding that is not this process's to
+// release. Neither happens then; taken reports why.
+func saveOnExit(sess *agent.Session, a *agent.Agent, w *sessionWrite) (taken, saveErr error) {
+	w.StopRenewing()
+	defer w.End()
+	if _, err := checkSessionOwnership(sess, agent.EntryTUI, w.held()); err != nil {
+		return err, nil
+	}
+	sess.SyncFrom(a.History)
+	sess.Unbind(agent.EntryTUI)
+	return nil, sess.Save()
 }

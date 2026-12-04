@@ -105,26 +105,35 @@ first turn rather than after it.
 
 A TUI turn, and a `/compact`, holds a lease from its start until the save that
 follows it (`beginSessionWrite`, `cmd/octo/turnlease.go`): written at the
-start, renewed every minute, cleared once the content is saved. Without it the
-server could not tell a TUI turn was in flight and allowed a forced takeover
-mid-turn, after which both processes wrote the same transcript. Renewal stops
-when the transcript names another owner, and the end of the stretch clears
-only the lease it wrote itself, so a takeover that did go through — or a second
-terminal on the same session — keeps its own.
+start, renewed every minute, cleared once the content is saved or the window
+closes. Without it the server could not tell a TUI turn was in flight and
+allowed a forced takeover mid-turn, after which both processes wrote the same
+transcript. Renewal stops when the transcript names another owner, and the end
+of the stretch clears only the lease it wrote itself, so a takeover that did go
+through — or a second terminal on the same session — keeps its own.
 
 A lease only covers a running turn. Between turns another entry may take the
 session, and this process never re-reads the transcript, so it checks the file
-(`checkSessionOwnership`) before anything that writes it: a turn, `/compact`,
-`/clear`, `/save`, and the save on exit. The session counts as taken when the
-file names another owner, or when its content markers (`HistoryEpoch`,
-`ContentUpdatedAt`) are ahead of this process's — another entry used it and
-let go again, or a second terminal wrote to it. A refused turn starts nothing
-and prints a notice naming `octo -c <id> --take-over`; a refused exit neither
-saves nor unbinds. Unbound with nothing new is not a takeover: the binding is
-put back and the turn runs.
+(`checkSessionOwnership`) before anything that writes it: a turn, the save
+that ends a turn, `/compact`, `/clear`, `/save`, `/goal`, and the save on exit.
+The session counts as taken when the file
 
-None of this applies under `--no-save` or to a headless one-shot, which never
-write the session. `/goal` commands append their record without the check.
+- names another owner;
+- carries a live lease of this entry's that this process did not write — a
+  second terminal is mid-turn;
+- has content markers (`HistoryEpoch`, `ContentUpdatedAt`) ahead of this
+  process's — another entry used it and let go again, or a second terminal
+  wrote to it.
+
+A refused turn starts nothing and prints a notice naming
+`octo -c <id> --take-over`; a turn that finds the session taken when it ends is
+not saved; a refused exit neither saves nor unbinds. Unbound with nothing new
+is not a takeover: the binding is put back and the turn runs. The check reads
+the transcript with `agent.ReadSessionState`, which skips the messages.
+
+Under `--no-save` and for a headless one-shot none of this runs, since a turn
+there does not write the session; an explicit `/save` under `--no-save` is
+still checked.
 
 `cmd/octo/tuirepl.go` binds when starting/resuming a TUI session and unbinds
 (and saves) on exit. Because the CLI/TUI owns the process, it does not reload

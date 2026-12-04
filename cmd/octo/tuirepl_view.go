@@ -970,7 +970,9 @@ func (m *tuiModel) dispatchSlash(text string) (tea.Model, tea.Cmd) {
 		case "/help":
 			printTuiHelp(&b)
 		case "/save":
-			if _, err := checkSessionOwnership(cfg.session, agent.EntryTUI); err != nil && !cfg.noSave {
+			// Checked under --no-save too: /save is the one write that mode
+			// still makes.
+			if _, err := checkSessionOwnership(cfg.session, agent.EntryTUI, m.sessionWrite.held()); err != nil {
 				fmt.Fprintln(&b, err)
 			} else if err := saveSession(&b, cfg.session, m.a); err != nil {
 				fmt.Fprintf(&b, "save: %v\n", err)
