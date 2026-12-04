@@ -274,6 +274,13 @@ const (
 	EntrySetup   = "setup"
 )
 
+// Owner returns the entry the session is bound to, or "" when it is unbound.
+func (s *Session) Owner() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.BoundEntry
+}
+
 // IsBound reports whether the session is bound to any entry.
 func (s *Session) IsBound() bool {
 	s.mu.Lock()
@@ -1577,9 +1584,48 @@ var warnedCorruptTranscripts sync.Map // path -> true
 // LoadSession reads ~/.octo/sessions/<id>.jsonl. id may be a bare session id,
 // an id with a .jsonl/.json suffix, or an absolute path to a transcript file.
 func LoadSession(id string) (*Session, error) {
+	s, _, err := loadSession(id, false)
+	return s, err
+}
+
+// SessionState is what a transcript says about who is using its session and
+// whether its content has moved, without the conversation itself.
+type SessionState struct {
+	Owner            string    // the bound entry; "" when unbound
+	LeaseEntry       string    // holder of the last lease record; "" when cleared
+	LeaseExpires     time.Time // when that lease lapses
+	HistoryEpoch     int       // moves on every destructive rewrite of the messages
+	ContentUpdatedAt time.Time // moves on every change to the messages
+	Messages         int       // how many message records the transcript holds
+}
+
+// ReadSessionState reads a transcript's SessionState. It decodes every record
+// except the messages, which it only counts — on a long session they are
+// nearly all of the file — and loads no image attachments, so a process that
+// polls a transcript it is not going to use (a terminal checking that its
+// session is still its own) does not pay for a full LoadSession each time.
+func ReadSessionState(id string) (SessionState, error) {
+	s, messages, err := loadSession(id, true)
+	if err != nil {
+		return SessionState{}, err
+	}
+	return SessionState{
+		Owner:            s.BoundEntry,
+		LeaseEntry:       s.LeaseEntry,
+		LeaseExpires:     s.LeaseExpires,
+		HistoryEpoch:     s.HistoryEpoch,
+		ContentUpdatedAt: s.ContentUpdatedAt,
+		Messages:         messages,
+	}, nil
+}
+
+// loadSession is LoadSession; with stateOnly it skips the message records,
+// reporting only how many there were, and the Session it returns must not be
+// used as one — it has no messages and would save as an empty conversation.
+func loadSession(id string, stateOnly bool) (*Session, int, error) {
 	path, err := resolveSessionPath(id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	mu := transcriptLock(path)
@@ -1588,9 +1634,9 @@ func LoadSession(id string) (*Session, error) {
 	mu.RUnlock()
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("session %q not found", id)
+			return nil, 0, fmt.Errorf("session %q not found", id)
 		}
-		return nil, fmt.Errorf("session: open %s: %w", path, err)
+		return nil, 0, fmt.Errorf("session: open %s: %w", path, err)
 	}
 
 	// A complete record always ends in '\n' (json.Encoder writes it), so bytes
@@ -1616,11 +1662,17 @@ func LoadSession(id string) (*Session, error) {
 
 	s := &Session{loaded: true}
 	skipped := 0
+	messages := 0
+	messagePrefix := []byte(`{"type":"message"`)
 	for len(data) > 0 {
 		n := bytes.IndexByte(data, '\n') // always found: data ends in '\n'
 		line := bytes.TrimSpace(data[:n])
 		data = data[n+1:]
 		if len(line) == 0 {
+			continue
+		}
+		if stateOnly && bytes.HasPrefix(line, messagePrefix) {
+			messages++
 			continue
 		}
 		var rec sessionRecord
@@ -1700,6 +1752,9 @@ func LoadSession(id string) (*Session, error) {
 		// Meta line was missing/corrupt — fall back to the filename stem.
 		s.ID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	}
+	if stateOnly {
+		return s, messages, nil
+	}
 	rehydrateImageBlocks(s.Messages)
 	// An accruing goal restarts its wall-clock baseline at load: the time the
 	// session spent on disk is downtime, not goal work.
@@ -1708,7 +1763,7 @@ func LoadSession(id string) (*Session, error) {
 	}
 	s.persisted = len(s.Messages) // a resumed session continues appending
 	s.tornTail = droppedTail
-	return s, nil
+	return s, len(s.Messages), nil
 }
 
 // rehydrateImageBlocks reloads persisted image attachments (ImagePath) into

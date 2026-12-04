@@ -1247,6 +1247,14 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			} else if msg != "" && !*quietFlag {
 				fmt.Fprintln(stderr, "octo:", msg)
 			}
+			// Publish the binding now rather than with the first turn's save.
+			// Until it is on disk another entry sees the session as free, and
+			// the turn lease only protects a session it can see as ours.
+			if !*noSave {
+				if err := sess.Save(); err != nil && !*quietFlag {
+					fmt.Fprintf(stderr, "octo: warning: could not record that this session is in use here: %v\n", err)
+				}
+			}
 			// Restore history and override model/system from saved session.
 			a.History = sess.ToHistory()
 			if sess.Model != "" {

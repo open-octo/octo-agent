@@ -25,6 +25,11 @@ func (m *tuiModel) dispatchGoal(args string) (tea.Model, tea.Cmd) {
 	sess := m.cfg.session
 	args = strings.TrimSpace(args)
 	sub := strings.ToLower(args)
+	// Everything but the bare status query writes a goal record, and a goal
+	// set from here would steer a session another entry is now running.
+	if args != "" && !m.sessionWritable() {
+		return m, m.flushPrints()
+	}
 
 	switch {
 	case args == "":

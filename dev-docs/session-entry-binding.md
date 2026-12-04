@@ -70,7 +70,8 @@ when the file is compacted.
    - the caller passes `steal=true`;
    - the current owner's lease has expired (or there is no lease); and
    - the current owner is not this process (checked via the in-memory cache).
-5. **Exit / unbind** — TUI unbinds on exit; IM `/unbind` releases the binding;
+5. **Exit / unbind** — TUI unbinds on exit, unless the session was taken over
+   meanwhile; IM `/unbind` releases the binding;
    the Web WebSocket path releases after the turn.
 
 ## Server implementation
@@ -98,7 +99,42 @@ The binding is acquired at:
 
 ## CLI / TUI
 
-`cmd/octo/chat.go` binds on create/resume and unbinds before exit.
+`cmd/octo/chat.go` binds on create/resume and unbinds before exit. A resume
+saves the binding at once, so other entries see the session as taken before its
+first turn rather than after it.
+
+A TUI turn, and a `/compact`, holds a lease from its start until the save that
+follows it (`beginSessionWrite`, `cmd/octo/turnlease.go`): written at the
+start, renewed every minute, cleared once the content is saved or the window
+closes. Without it the server could not tell a TUI turn was in flight and
+allowed a forced takeover mid-turn, after which both processes wrote the same
+transcript. Renewal stops when the transcript names another owner, and the end
+of the stretch clears only the lease it wrote itself, so a takeover that did go
+through — or a second terminal on the same session — keeps its own.
+
+A lease only covers a running turn. Between turns another entry may take the
+session, and this process never re-reads the transcript, so it checks the file
+(`checkSessionOwnership`) before anything that writes it: a turn, the save
+that ends a turn, `/compact`, `/clear`, `/save`, `/goal`, and the save on exit.
+The session counts as taken when the file
+
+- names another owner;
+- carries a live lease of this entry's that this process did not write — a
+  second terminal is mid-turn;
+- has content markers (`HistoryEpoch`, `ContentUpdatedAt`) ahead of this
+  process's — another entry used it and let go again, or a second terminal
+  wrote to it.
+
+A refused turn starts nothing and prints a notice naming
+`octo -c <id> --take-over`; a turn that finds the session taken when it ends is
+not saved; a refused exit neither saves nor unbinds. Unbound with nothing new
+is not a takeover: the binding is put back and the turn runs. The check reads
+the transcript with `agent.ReadSessionState`, which skips the messages.
+
+Under `--no-save` and for a headless one-shot none of this runs, since a turn
+there does not write the session; an explicit `/save` under `--no-save` is
+still checked.
+
 `cmd/octo/tuirepl.go` binds when starting/resuming a TUI session and unbinds
 (and saves) on exit. Because the CLI/TUI owns the process, it does not reload
 from disk before binding; it writes its binding directly and saves.
@@ -114,7 +150,8 @@ entry and releases `BoundEntry` on `/unbind`.
 
 - **Lease expiry = 2 minutes.** Long enough to cover most turns, short enough
   that a crashed process releases quickly. Very long turns may need to extend
-  the lease; currently the lease is written once per turn.
+  the lease; the server writes its lease once per turn, while the TUI renews its own
+  every minute.
 - **Server cache = 30 seconds.** Avoids re-reading the session file on every
   request, but a process crash clears the cache (the file lease still protects
   cross-process ownership).
@@ -129,6 +166,8 @@ entry and releases `BoundEntry` on `/unbind`.
 
 ## Testing
 
+- `cmd/octo/turnlease_test.go` — the TUI's lease, its ownership check, and the
+  turn / `/clear` / `/compact` paths refusing a taken session.
 - `internal/agent/session_test.go` — binding semantics and lease-based steal
   rejection.
 - `internal/channel/persist_test.go` — IM `/bind` rejection and `/unbind`
