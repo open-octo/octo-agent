@@ -468,11 +468,29 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 
 // ─── GET /api/sessions ──────────────────────────────────────────────────────
 
+// handleListSessions returns every session unless the caller asks for fewer
+// with ?limit=N.
+// The sidebar has no "load more": it groups sessions by project and pin, and a
+// session cut from the list simply was not there — a fixed cap of the 50 most
+// recent made an older conversation unreachable from the UI with its transcript
+// intact on disk (#2759). A cap would not make the request cheaper either:
+// ordering by recency already loads every transcript.
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := agent.ListSessions(50)
+	sessions, err := agent.ListSessions(0)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	hasMore := false
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 {
+			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		if len(sessions) > limit {
+			sessions, hasMore = sessions[:limit], true
+		}
 	}
 
 	out := make([]sessionItem, 0, len(sessions))
@@ -490,7 +508,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, sessionListResponse{
 		Sessions:  out,
-		HasMore:   false,
+		HasMore:   hasMore,
 		CronCount: cronCount,
 	})
 }
@@ -1656,7 +1674,7 @@ func (s *Server) handleUpdateSessionReasoningEffort(w http.ResponseWriter, r *ht
 	// this session's model doesn't paint every other open tab's status bar
 	// with this session's value.
 	if s.wsHub != nil {
-		sessions, _ := agent.ListSessions(50)
+		sessions, _ := agent.ListSessions(0)
 		for _, sess := range sessions {
 			_, pm, re, sr, _ := s.sessionStatusFields(sess)
 			s.wsHub.broadcast(sess.ID, map[string]any{
@@ -1806,7 +1824,7 @@ func (s *Server) handleUpdateSessionShowReasoning(w http.ResponseWriter, r *http
 	// session's model doesn't paint every other open tab's status bar with
 	// this session's value.
 	if s.wsHub != nil {
-		sessions, _ := agent.ListSessions(50)
+		sessions, _ := agent.ListSessions(0)
 		for _, sess := range sessions {
 			_, pm, re, sr, _ := s.sessionStatusFields(sess)
 			s.wsHub.broadcast(sess.ID, map[string]any{

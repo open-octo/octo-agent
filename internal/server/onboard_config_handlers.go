@@ -402,7 +402,7 @@ func (s *Server) handlePutShowReasoning(w http.ResponseWriter, r *http.Request) 
 	// global default only when that entry has no explicit override of its
 	// own — so this doesn't paint a session pinned to a model with its own
 	// show_reasoning: true/false with the new global value it's shielded from.
-	sessions, _ := agent.ListSessions(50)
+	sessions, _ := agent.ListSessions(0)
 	for _, sess := range sessions {
 		_, pm, re, sr, ctxUsage := s.sessionStatusFields(sess)
 		if sr == nil {
@@ -662,7 +662,7 @@ func (s *Server) handlePutReasoningEffort(w http.ResponseWriter, r *http.Request
 		log.Printf("[server] reload default sender after reasoning_effort change: %v", err)
 	}
 
-	sessions, _ := agent.ListSessions(50)
+	sessions, _ := agent.ListSessions(0)
 	for _, sess := range sessions {
 		_, pm, re, sr, ctxUsage := s.sessionStatusFields(sess)
 		if sr == nil {
@@ -719,7 +719,7 @@ func (s *Server) handlePutPermissionMode(w http.ResponseWriter, r *http.Request)
 
 	// Push the new default to all sessions so the UI reflects it immediately.
 	// Sessions with a per-session override keep their own value.
-	sessions, _ := agent.ListSessions(50)
+	sessions, _ := agent.ListSessions(0)
 	for _, sess := range sessions {
 		_, pm, re, sr, ctxUsage := s.sessionStatusFields(sess)
 		if sr == nil {
