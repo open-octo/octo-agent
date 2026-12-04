@@ -97,6 +97,13 @@ type sessionCreateRequest struct {
 
 // toSessionItem builds a frontend-friendly session descriptor.
 func (srv *Server) toSessionItem(s *agent.Session, source, agentProfile string) sessionItem {
+	cfg, cfgErr := config.Load()
+	return srv.toSessionItemWith(cfg, cfgErr, s, source, agentProfile)
+}
+
+// toSessionItemWith is toSessionItem against a config the caller already
+// loaded; see sessionStatusFieldsWith.
+func (srv *Server) toSessionItemWith(cfg config.Config, cfgErr error, s *agent.Session, source, agentProfile string) sessionItem {
 	// ContentUpdatedAt (set by Save only when the message count actually
 	// changes — see its doc comment) is preferred over the file's raw mtime:
 	// the same file also absorbs binding/lease bookkeeping writes (a turn's
@@ -127,7 +134,7 @@ func (srv *Server) toSessionItem(s *agent.Session, source, agentProfile string) 
 	if pt := srv.peekPendingTitle(s.ID); pt != "" && agent.IsAutoNamePlaceholder(s.Title) {
 		name, title = pt, pt
 	}
-	_, pm, re, sr, ctxUsage := srv.sessionStatusFields(s)
+	_, pm, re, sr, ctxUsage := srv.sessionStatusFieldsWith(cfg, cfgErr, s)
 	return sessionItem{
 		ID:                  s.ID,
 		Name:                name,
@@ -226,13 +233,21 @@ func contextWindowForSession(cfg config.Config, sess *agent.Session) int {
 // hand override the returned value via sessionCwd / sessionCwdByID; the
 // default here is the fallback for sessions with none.
 func (srv *Server) sessionStatusFields(sess *agent.Session) (workingDir, permissionMode, reasoningEffort string, showReasoning *bool, contextUsage int) {
+	cfg, cfgErr := config.Load()
+	return srv.sessionStatusFieldsWith(cfg, cfgErr, sess)
+}
+
+// sessionStatusFieldsWith is sessionStatusFields against a config the caller
+// already loaded. A caller walking every session passes one load to all of
+// them: reading and parsing config.yml once per session made the session list
+// cost a config load per row.
+func (srv *Server) sessionStatusFieldsWith(cfg config.Config, cfgErr error, sess *agent.Session) (workingDir, permissionMode, reasoningEffort string, showReasoning *bool, contextUsage int) {
 	workingDir = srv.cwd
 	if sess != nil && sess.PermissionMode != "" {
 		permissionMode = sess.PermissionMode
 	} else {
 		permissionMode = string(resolvePermissionMode())
 	}
-	cfg, cfgErr := config.Load()
 	if cfgErr == nil {
 		reasoningEffort = cfg.ReasoningEffort
 		if reasoningEffort == "" {
@@ -473,26 +488,33 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 // The sidebar has no "load more": it groups sessions by project and pin, and a
 // session cut from the list simply was not there — a fixed cap of the 50 most
 // recent made an older conversation unreachable from the UI with its transcript
-// intact on disk (#2759). A cap would not make the request cheaper either:
-// ordering by recency already loads every transcript.
+// intact on disk (#2759).
+//
+// The cost of listing everything is the response itself, which grows with the
+// number of sessions (about half a kilobyte each) along with the rows the
+// client renders. Loading the transcripts is not new: ordering by recency
+// already read every one of them, cap or no cap.
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		limit = n
+	}
 	sessions, err := agent.ListSessions(0)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	hasMore := false
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		limit, err := strconv.Atoi(raw)
-		if err != nil || limit < 1 {
-			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
-			return
-		}
-		if len(sessions) > limit {
-			sessions, hasMore = sessions[:limit], true
-		}
+	if limit > 0 && len(sessions) > limit {
+		sessions, hasMore = sessions[:limit], true
 	}
 
+	cfg, cfgErr := config.Load()
 	out := make([]sessionItem, 0, len(sessions))
 	cronCount := 0
 	for _, sess := range sessions {
@@ -500,7 +522,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		if source == "" {
 			source = "manual"
 		}
-		item := s.toSessionItem(sess, source, sess.EffectiveAgentID())
+		item := s.toSessionItemWith(cfg, cfgErr, sess, source, sess.EffectiveAgentID())
 		out = append(out, item)
 		if item.Source == "cron" {
 			cronCount++
@@ -1675,8 +1697,9 @@ func (s *Server) handleUpdateSessionReasoningEffort(w http.ResponseWriter, r *ht
 	// with this session's value.
 	if s.wsHub != nil {
 		sessions, _ := agent.ListSessions(0)
+		cfg, cfgErr := config.Load()
 		for _, sess := range sessions {
-			_, pm, re, sr, _ := s.sessionStatusFields(sess)
+			_, pm, re, sr, _ := s.sessionStatusFieldsWith(cfg, cfgErr, sess)
 			s.wsHub.broadcast(sess.ID, map[string]any{
 				"type":             "session_update",
 				"session_id":       sess.ID,
@@ -1825,8 +1848,9 @@ func (s *Server) handleUpdateSessionShowReasoning(w http.ResponseWriter, r *http
 	// this session's value.
 	if s.wsHub != nil {
 		sessions, _ := agent.ListSessions(0)
+		cfg, cfgErr := config.Load()
 		for _, sess := range sessions {
-			_, pm, re, sr, _ := s.sessionStatusFields(sess)
+			_, pm, re, sr, _ := s.sessionStatusFieldsWith(cfg, cfgErr, sess)
 			s.wsHub.broadcast(sess.ID, map[string]any{
 				"type":             "session_update",
 				"session_id":       sess.ID,

@@ -403,8 +403,9 @@ func (s *Server) handlePutShowReasoning(w http.ResponseWriter, r *http.Request) 
 	// own — so this doesn't paint a session pinned to a model with its own
 	// show_reasoning: true/false with the new global value it's shielded from.
 	sessions, _ := agent.ListSessions(0)
+	statusCfg, statusCfgErr := config.Load()
 	for _, sess := range sessions {
-		_, pm, re, sr, ctxUsage := s.sessionStatusFields(sess)
+		_, pm, re, sr, ctxUsage := s.sessionStatusFieldsWith(statusCfg, statusCfgErr, sess)
 		if sr == nil {
 			continue
 		}
@@ -663,8 +664,9 @@ func (s *Server) handlePutReasoningEffort(w http.ResponseWriter, r *http.Request
 	}
 
 	sessions, _ := agent.ListSessions(0)
+	statusCfg, statusCfgErr := config.Load()
 	for _, sess := range sessions {
-		_, pm, re, sr, ctxUsage := s.sessionStatusFields(sess)
+		_, pm, re, sr, ctxUsage := s.sessionStatusFieldsWith(statusCfg, statusCfgErr, sess)
 		if sr == nil {
 			continue
 		}
@@ -720,8 +722,9 @@ func (s *Server) handlePutPermissionMode(w http.ResponseWriter, r *http.Request)
 	// Push the new default to all sessions so the UI reflects it immediately.
 	// Sessions with a per-session override keep their own value.
 	sessions, _ := agent.ListSessions(0)
+	statusCfg, statusCfgErr := config.Load()
 	for _, sess := range sessions {
-		_, pm, re, sr, ctxUsage := s.sessionStatusFields(sess)
+		_, pm, re, sr, ctxUsage := s.sessionStatusFieldsWith(statusCfg, statusCfgErr, sess)
 		if sr == nil {
 			continue
 		}

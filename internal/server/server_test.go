@@ -119,8 +119,10 @@ func TestHandleListSessions_ReturnsEverySession(t *testing.T) {
 	if code, body := list("/api/sessions?limit=100"); code != http.StatusOK || len(body.Sessions) != total || body.HasMore {
 		t.Fatalf("limit=100 = %d, %d sessions, has_more=%v; want 200, %d, false", code, len(body.Sessions), body.HasMore, total)
 	}
-	if code, _ := list("/api/sessions?limit=0"); code != http.StatusBadRequest {
-		t.Fatalf("limit=0 = %d, want 400", code)
+	for _, bad := range []string{"0", "-1", "abc"} {
+		if code, _ := list("/api/sessions?limit=" + bad); code != http.StatusBadRequest {
+			t.Fatalf("limit=%s = %d, want 400", bad, code)
+		}
 	}
 }
 
