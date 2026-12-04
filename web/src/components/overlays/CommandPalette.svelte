@@ -1,5 +1,6 @@
 <script lang="ts">
   import { cmdkOpen, view, sessions, activeSessionId, skills, openAgentSession, createNewSession, togglePanel, panelForView, lightappOpen, settingsModalOpen, openSettingsAt, isDesktopShell } from '../../lib/stores'
+  import { allSessionsForSearch } from '../../lib/sessionList'
   import { t } from '../../lib/i18n'
 
   let query = $state('')
@@ -79,8 +80,19 @@
   // Reactive filtered results
   let q = $derived(query.trim().toLowerCase())
 
+  // The loaded list is a page; a search has to reach the sessions outside it.
+  // Fetched the first time something is typed, dropped when the palette shuts.
+  let everySession = $state<any[] | null>(null)
+  $effect(() => {
+    if (!$cmdkOpen) { everySession = null; return }
+    if (!q || everySession) return
+    let stale = false
+    allSessionsForSearch().then(list => { if (!stale) everySession = list }).catch(() => { /* search the loaded ones */ })
+    return () => { stale = true }
+  })
+
   let matchedSessions = $derived(
-    $sessions.filter((s: any) => !q || sessionName(s).toLowerCase().includes(q)).slice(0, 8)
+    ((q && everySession) || $sessions).filter((s: any) => !q || sessionName(s).toLowerCase().includes(q)).slice(0, 8)
   )
 
   let matchedSkills = $derived(

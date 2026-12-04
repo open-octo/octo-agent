@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte'
   import { get } from 'svelte/store'
-  import { view, sidebar, sessions, sessionGroups, pinnedSessions, collapsedSessions, editGroupId, editGroupDraft, activeSessionId, selMode, sel, menuFor, editId, editDraft, showToast, mcpServers, createNewSession, createSessionInGroup, clearPendingSessionOpts, settingsModalOpen, cmdkOpen, nativeShell, isDesktopShell, dirLeaf, mountedViews, loadLightApps } from '../../lib/stores'
+  import { view, sidebar, sessions, sessionsHasMore, sessionGroups, pinnedSessions, collapsedSessions, editGroupId, editGroupDraft, activeSessionId, selMode, sel, menuFor, editId, editDraft, showToast, mcpServers, createNewSession, createSessionInGroup, clearPendingSessionOpts, settingsModalOpen, cmdkOpen, nativeShell, isDesktopShell, dirLeaf, mountedViews, loadLightApps } from '../../lib/stores'
   import * as api from '../../lib/api'
+  import { loadMoreSessions } from '../../lib/sessionList'
   import { titlebarDblClick } from '../../lib/nativeWindow'
   import { t, tr } from '../../lib/i18n'
   import { confirmDialog } from '../../lib/confirm'
@@ -253,6 +254,20 @@
   // the active state of the New session row.
   const onLanding = $derived($view === 'chat' && !$activeSessionId)
 
+
+  // The Recent list is paged; pinned, archived and project sessions are not.
+  let loadingMore = $state(false)
+  async function loadMore() {
+    if (loadingMore) return
+    loadingMore = true
+    try {
+      await loadMoreSessions()
+    } catch {
+      showToast(tr('sidebar.load_more_failed'), 'error')
+    } finally {
+      loadingMore = false
+    }
+  }
 
   const isPinned = (sessionId: string): boolean => $pinnedSessions.includes(sessionId)
   const isCollapsed = (sessionId: string): boolean => $collapsedSessions.includes(sessionId)
@@ -782,6 +797,14 @@
           {/each}
         {/if}
         {/if}
+        <!-- Outside the Recent block, which is not rendered when it has no
+             rows: archive or file every loaded session and the older ones
+             would be left with no way to reach them. -->
+        {#if $sessionsHasMore && (sections.tasks || groupedView.ungrouped.length === 0)}
+          <button type="button" class="load-more" disabled={loadingMore} onclick={loadMore}>
+            {loadingMore ? $t('common.loading') : $t('sidebar.load_more')}
+          </button>
+        {/if}
 
       </div>
 
@@ -1304,6 +1327,14 @@
   color: var(--text-quaternary); cursor: pointer; user-select: none;
 }
 .sec-header:first-child { margin-top: 0; }
+.load-more {
+  display: block; width: 100%; padding: 6px 8px; margin-top: 2px;
+  border: 0; background: none; text-align: left; font: inherit; font-size: 12px;
+  color: var(--text-quaternary); cursor: pointer;
+}
+.load-more:hover:not(:disabled) { color: var(--text-secondary); }
+.load-more:disabled { cursor: default; }
+.load-more:focus-visible { outline: 2px solid var(--blue-6); outline-offset: -2px; border-radius: 4px; }
 .sec-header:hover { color: var(--text-secondary); }
 /* Same font and color as Pinned's own label (.grp-name.muted) — Tasks,
    Projects and Pinned are three peers at the same level, not three different

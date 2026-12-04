@@ -79,6 +79,10 @@ type sessionListResponse struct {
 	Sessions  []sessionItem `json:"sessions"`
 	HasMore   bool          `json:"has_more"`
 	CronCount int           `json:"cron_count"`
+	// IDs is the id of every session on disk, set on a paged listing
+	// (?recent=N). Sessions then holds only some of them, and a client that
+	// keeps per-session state needs to tell "not loaded" from "deleted".
+	IDs []string `json:"ids,omitempty"`
 }
 
 // sessionCreateRequest matches POST /api/sessions bodies from the Web UI.
@@ -483,35 +487,70 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 
 // ─── GET /api/sessions ──────────────────────────────────────────────────────
 
-// handleListSessions returns every session unless the caller asks for fewer
-// with ?limit=N.
-// The sidebar has no "load more": it groups sessions by project and pin, and a
-// session cut from the list simply was not there — a fixed cap of the 50 most
-// recent made an older conversation unreachable from the UI with its transcript
-// intact on disk (#2759).
+// handleListSessions lists sessions, most recently changed first.
 //
-// The cost of listing everything is the response itself, which grows with the
-// number of sessions (about half a kilobyte each) along with the rows the
-// client renders. Loading the transcripts is not new: ordering by recency
-// already read every one of them, cap or no cap.
+// With no parameters it returns every one of them, which is what a client
+// that knows nothing about paging needs: a session cut from the list is, to
+// such a client, simply not there (#2759). ?limit=N truncates that listing,
+// for a caller that only wants to know the endpoint answers.
+//
+// ?recent=N is the paged listing the Web UI uses. The sidebar shows two kinds
+// of session. Those the registry names — pinned, archived, filed in a project
+// — it looks up by id, so they must all be there or a project renders empty.
+// The rest form one flat list by recency, and that list is what grows without
+// bound. So a paged listing returns every session the registry names, plus
+// the N most recent of the others; has_more says there are older ones, and a
+// client asks for them by raising N. ?include=ID adds one more session
+// whatever its age — the one the client has open.
+//
+// Only the sessions returned are loaded; the order comes from the files'
+// modification times. What still grows with the number of sessions is one
+// stat per transcript, the id list that rides along (ids) for clients that
+// garbage-collect per-session state against it, and the named set itself,
+// which is not paged: a scheduled task files every run into its project, so
+// a project can hold thousands of sessions and all of them are returned.
+//
+// With ?recent, ?limit is ignored.
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	limit := 0
-	if raw := r.URL.Query().Get("limit"); raw != "" {
+	q := r.URL.Query()
+	positive := func(name string) (int, bool) {
+		raw := q.Get(name)
+		if raw == "" {
+			return 0, true
+		}
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 {
-			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
-			return
+			writeError(w, http.StatusBadRequest, name+" must be a positive integer")
+			return 0, false
 		}
-		limit = n
+		return n, true
 	}
-	sessions, err := agent.ListSessions(0)
+	limit, ok := positive("limit")
+	if !ok {
+		return
+	}
+	recent, ok := positive("recent")
+	if !ok {
+		return
+	}
+
+	var (
+		sessions []*agent.Session
+		ids      []string
+		hasMore  bool
+		err      error
+	)
+	if recent > 0 {
+		sessions, ids, hasMore, err = listRecentSessions(recent, q.Get("include"))
+	} else {
+		sessions, err = agent.ListSessions(0)
+		if limit > 0 && len(sessions) > limit {
+			sessions, hasMore = sessions[:limit], true
+		}
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	hasMore := false
-	if limit > 0 && len(sessions) > limit {
-		sessions, hasMore = sessions[:limit], true
 	}
 
 	cfg, cfgErr := config.Load()
@@ -532,7 +571,56 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		Sessions:  out,
 		HasMore:   hasMore,
 		CronCount: cronCount,
+		IDs:       ids,
 	})
+}
+
+// listRecentSessions is the paged listing behind ?recent=N: every session the
+// registry names, the one called include, and the recent most recently
+// changed of the rest, in recency order. ids is every session on disk and
+// hasMore whether any was left out.
+func listRecentSessions(recent int, include string) (sessions []*agent.Session, ids []string, hasMore bool, err error) {
+	ids, err = agent.SessionIDsByRecency()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	// A registry that cannot be read names nothing; the listing is then just
+	// the most recent sessions, which is the right thing to still show.
+	groupMu.Lock()
+	gf, _, _ := cachedRegistry()
+	groupMu.Unlock()
+	named := make(map[string]bool, len(gf.PinnedSessionIDs)+len(gf.CollapsedSessionIDs))
+	for _, id := range gf.PinnedSessionIDs {
+		named[id] = true
+	}
+	for _, id := range gf.CollapsedSessionIDs {
+		named[id] = true
+	}
+	for _, g := range gf.Groups {
+		for _, id := range g.SessionIDs {
+			named[id] = true
+		}
+	}
+
+	// recent comes straight from the query string: it bounds how many are
+	// taken and sizes nothing, so sessions grows as they are loaded.
+	others := 0
+	for _, id := range ids {
+		isNamed := named[id] || id == include
+		if !isNamed && others >= recent {
+			hasMore = true
+			continue
+		}
+		sess, lerr := agent.LoadSession(id)
+		if lerr != nil {
+			continue // unreadable: skipped, as ListSessions does
+		}
+		sessions = append(sessions, sess)
+		if !isNamed {
+			others++
+		}
+	}
+	return sessions, ids, hasMore, nil
 }
 
 // ─── POST /api/sessions ─────────────────────────────────────────────────────

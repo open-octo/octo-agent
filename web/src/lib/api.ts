@@ -80,10 +80,21 @@ export interface SessionsResponse {
   sessions: Session[]
   has_more: boolean
   cron_count: number
+  /** Every session id on the server; only on a paged listing. */
+  ids?: string[]
 }
 
-export async function listSessions(): Promise<SessionsResponse> {
-  return request<SessionsResponse>('/api/sessions')
+/**
+ * With `recent`, the paged listing: every session the registry names (pinned,
+ * archived, filed in a project), the `recent` most recent of the others, and
+ * `include` whatever its age. Without it, every session.
+ */
+export async function listSessions(opts: { recent?: number; include?: string } = {}): Promise<SessionsResponse> {
+  const q = new URLSearchParams()
+  if (opts.recent) q.set('recent', String(opts.recent))
+  if (opts.recent && opts.include) q.set('include', opts.include)
+  const qs = q.toString()
+  return request<SessionsResponse>('/api/sessions' + (qs ? '?' + qs : ''))
 }
 
 export interface CreateSessionOpts {

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -3470,5 +3471,124 @@ func TestHandleGetSessionMessages_Gzip(t *testing.T) {
 	}
 	if !bytes.Equal(got, plain.Body.Bytes()) {
 		t.Errorf("decompressed body differs from identity body:\n%s\nvs\n%s", got, plain.Body.Bytes())
+	}
+}
+
+// TestHandleListSessions_Paged: ?recent=N returns the N most recent sessions
+// the registry does not name, plus every one it does — the sidebar looks those
+// up by id, so a pinned or filed session left out would render as a missing
+// row or an empty project however old it is.
+func TestHandleListSessions_Paged(t *testing.T) {
+	srv := groupTestServer(t)
+
+	// 12 sessions, s[0] the oldest, one second apart by file mtime.
+	const total = 12
+	var ids []string
+	base := time.Now().Add(-time.Hour)
+	for i := 0; i < total; i++ {
+		sess := agent.NewSession("stub-model", "")
+		if err := sess.Save(); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		path, _ := sess.SavePath()
+		at := base.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		ids = append(ids, sess.ID)
+	}
+	pinned, filed, opened, archived := ids[0], ids[1], ids[2], ids[3] // four of the oldest
+	if rec, _ := doGroupReq(t, srv, http.MethodPut, "/api/sessions/"+archived+"/collapse", map[string]any{"collapsed": true}); rec.Code != http.StatusOK {
+		t.Fatalf("archive: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec, _ := doGroupReq(t, srv, http.MethodPut, "/api/sessions/"+pinned+"/pin", map[string]any{"pinned": true}); rec.Code != http.StatusOK {
+		t.Fatalf("pin: %d %s", rec.Code, rec.Body.String())
+	}
+	rec, group := doGroupReq(t, srv, http.MethodPost, "/api/session-groups", newGroupBody(t, "proj"))
+	if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+		t.Fatalf("create group: %d %s", rec.Code, rec.Body.String())
+	}
+	groupID, _ := group["id"].(string)
+	if groupID == "" {
+		if g, ok := group["group"].(map[string]any); ok {
+			groupID, _ = g["id"].(string)
+		}
+	}
+	if rec, _ := doGroupReq(t, srv, http.MethodPut, "/api/sessions/"+filed+"/group", map[string]any{"group_id": groupID}); rec.Code != http.StatusOK {
+		t.Fatalf("file into group %q: %d %s", groupID, rec.Code, rec.Body.String())
+	}
+	// Pinning and filing append to the transcript; put the mtimes back.
+	for i, id := range ids[:4] {
+		at := base.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(filepath.Join(os.Getenv("HOME"), ".octo", "sessions", id+".jsonl"), at, at); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+	}
+
+	list := func(target string) (int, sessionListResponse) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		serveLoopback(srv.mux, w, httptest.NewRequest(http.MethodGet, target, nil))
+		var body sessionListResponse
+		if w.Code == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w.Code, body
+	}
+	got := func(body sessionListResponse) []string {
+		out := make([]string, len(body.Sessions))
+		for i, s := range body.Sessions {
+			out[i] = s.ID
+		}
+		return out
+	}
+
+	// The 4 most recent, newest first, then the three the registry names.
+	code, body := list("/api/sessions?recent=4")
+	want := []string{ids[11], ids[10], ids[9], ids[8], archived, filed, pinned}
+	if code != http.StatusOK || !reflect.DeepEqual(got(body), want) {
+		t.Fatalf("recent=4 = %d %v\nwant %v", code, got(body), want)
+	}
+	if !body.HasMore {
+		t.Fatal("recent=4: has_more=false with older sessions left out")
+	}
+	if len(body.IDs) != total {
+		t.Fatalf("recent=4: ids lists %d sessions, want all %d", len(body.IDs), total)
+	}
+
+	// The session the client has open comes along whatever its age.
+	_, body = list("/api/sessions?recent=4&include=" + opened)
+	want = []string{ids[11], ids[10], ids[9], ids[8], archived, opened, filed, pinned}
+	if !reflect.DeepEqual(got(body), want) {
+		t.Fatalf("include = %v\nwant %v", got(body), want)
+	}
+
+	// Asking for at least as many as there are leaves nothing out.
+	_, body = list("/api/sessions?recent=9")
+	if len(body.Sessions) != total || body.HasMore {
+		t.Fatalf("recent=9 = %d sessions, has_more=%v; want all %d and false", len(body.Sessions), body.HasMore, total)
+	}
+	// One short of that leaves exactly one out.
+	_, body = list("/api/sessions?recent=8")
+	if len(body.Sessions) != total-1 || !body.HasMore {
+		t.Fatalf("recent=8 = %d sessions, has_more=%v; want %d and true", len(body.Sessions), body.HasMore, total-1)
+	}
+	// The number is the caller's; it must not size an allocation.
+	code, body = list("/api/sessions?recent=9223372036854775807")
+	if code != http.StatusOK || len(body.Sessions) != total {
+		t.Fatalf("recent=maxint = %d, %d sessions; want 200 and all %d", code, len(body.Sessions), total)
+	}
+
+	// A client that does not ask for paging is not paged.
+	_, body = list("/api/sessions")
+	if len(body.Sessions) != total || body.HasMore || body.IDs != nil {
+		t.Fatalf("unpaged = %d sessions, has_more=%v, ids=%v; want all %d, false, none", len(body.Sessions), body.HasMore, body.IDs, total)
+	}
+	for _, bad := range []string{"0", "-3", "x"} {
+		if code, _ := list("/api/sessions?recent=" + bad); code != http.StatusBadRequest {
+			t.Fatalf("recent=%s = %d, want 400", bad, code)
+		}
 	}
 }

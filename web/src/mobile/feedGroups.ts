@@ -116,9 +116,14 @@ export const projectOf = derived(sessionGroups, ($groups): Map<string, string> =
   return m
 })
 
-// Every session, pinned first then newest — the history / search page.
+// Sessions as the history / search page lists them: pinned first, then newest.
+export function historyItems(list: Session[], pinned: string[]): FeedItem[] {
+  return list.map(toItem).sort(byPinThenRecent(new Set(pinned)))
+}
+
+// Every loaded session, in that order.
 export const allSessions = derived([sessions, pinnedSessions], ([$sessions, $pinned]): FeedItem[] =>
-  $sessions.map(toItem).sort(byPinThenRecent(new Set($pinned))),
+  historyItems($sessions, $pinned),
 )
 
 // matchesQuery is the search filter: a case-insensitive substring of the title

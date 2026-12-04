@@ -14,6 +14,7 @@
   // answers with an inline octo-ui form the chat renders).
   import { onMount } from 'svelte'
   import { sessions, showToast, prependSession } from '../lib/stores'
+  import { fetchSessionList } from '../lib/sessionList'
   import * as api from '../lib/api'
   import { t, tr } from '../lib/i18n'
   import StatusTag from '../components/ui/StatusTag.svelte'
@@ -125,7 +126,7 @@
       if (res.session_id) {
         // Refresh the session list so the feed knows the new session, then
         // jump straight into its chat detail to watch the run live.
-        const data = await api.listSessions().catch(() => null)
+        const data = await fetchSessionList().catch(() => null)
         if (data) sessions.set(data.sessions ?? [])
         onOpenSession(res.session_id)
       }

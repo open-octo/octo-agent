@@ -2,9 +2,12 @@
   // History / search: every session, pinned first then newest, filtered by
   // title as you type. Reached from the feed's search button (focused, ready to
   // type) or its "view all" link (unfocused, to browse without the keyboard).
-  import { allSessions, matchesQuery, type FeedKind } from './feedGroups'
+  import { allSessions, historyItems, matchesQuery, type FeedKind } from './feedGroups'
   import SessionCard from './SessionCard.svelte'
-  import { t } from '../lib/i18n'
+  import { t, tr } from '../lib/i18n'
+  import { sessionsHasMore, pinnedSessions, showToast } from '../lib/stores'
+  import { loadMoreSessions, allSessionsForSearch } from '../lib/sessionList'
+  import type { Session } from '../lib/types'
 
   // query is bound from the shell, so it survives opening a result and
   // coming back to the list.
@@ -16,11 +19,37 @@
   } = $props()
 
   let input: HTMLInputElement | undefined = $state()
-  const items = $derived($allSessions.filter((it) => matchesQuery(it.session, query)))
+  // Browsing shows the loaded sessions; a search has to reach the ones that
+  // are not, so the first typed character fetches them all.
+  let everySession = $state<Session[] | null>(null)
+  $effect(() => {
+    if (!query.trim() || everySession) return
+    let stale = false
+    allSessionsForSearch().then((list) => { if (!stale) everySession = list }).catch(() => { /* search the loaded ones */ })
+    return () => { stale = true }
+  })
+  const searching = $derived(!!query.trim())
+  const pool = $derived(searching && everySession ? historyItems(everySession, $pinnedSessions) : $allSessions)
+  const items = $derived(pool.filter((it) => matchesQuery(it.session, query)))
 
   $effect(() => {
     if (focus) input?.focus()
   })
+
+  // Only the most recent sessions are loaded. A search covers all of them
+  // already, so the button is for browsing.
+  let loadingMore = $state(false)
+  async function loadMore() {
+    if (loadingMore) return
+    loadingMore = true
+    try {
+      await loadMoreSessions()
+    } catch {
+      showToast(tr('sidebar.load_more_failed'), 'error')
+    } finally {
+      loadingMore = false
+    }
+  }
 </script>
 
 <header class="dhead">
@@ -50,9 +79,25 @@
       <SessionCard {item} {onOpen} />
     {/each}
   {/if}
+  {#if $sessionsHasMore && !searching}
+    <button type="button" class="more" disabled={loadingMore} onclick={loadMore}>
+      {loadingMore ? $t('m.loading') : $t('sidebar.load_more')}
+    </button>
+  {/if}
 </div>
 
 <style>
+  .more {
+    display: block;
+    width: 100%;
+    margin: 4px 0 12px;
+    padding: 12px;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 14px;
+    color: var(--m-text-3);
+  }
   .dhead {
     flex: none;
     display: flex;
