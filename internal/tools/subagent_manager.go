@@ -820,6 +820,18 @@ func (a *asyncSubAgent) setKilled() {
 	a.busy = false
 }
 
+// ActiveAsync reports how many background spawns have not finished. A spawn
+// counts until its goroutine has returned — past the agent settling, the exit
+// hook and the final "done" event, each of which can still write under the
+// data directory — so zero means nothing started here is touching disk any
+// more. KillAll only cancels; a caller that needs the spawns to be gone, not
+// merely told to stop, polls this.
+func (m *SubAgentManager) ActiveAsync() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeAsync
+}
+
 // KillAll terminates every tracked sub-agent. Called on session shutdown.
 func (m *SubAgentManager) KillAll() {
 	m.mu.Lock()
