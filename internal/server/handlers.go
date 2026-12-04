@@ -603,8 +603,7 @@ func listRecentSessions(recent int, include string) (sessions []*agent.Session, 
 	}
 
 	// recent comes straight from the query string: it bounds how many are
-	// taken, never how much is allocated.
-	sessions = make([]*agent.Session, 0, min(recent, len(ids)))
+	// taken and sizes nothing, so sessions grows as they are loaded.
 	others := 0
 	for _, id := range ids {
 		isNamed := named[id] || id == include
