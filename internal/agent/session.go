@@ -766,7 +766,7 @@ func transcriptLock(path string) *sync.RWMutex {
 	return mu.(*sync.RWMutex)
 }
 
-// rewriteAll truncates the file and writes the meta record followed by every
+// rewriteAll replaces the file with the meta record followed by every
 // message. Used for the first save and after a history rewrite (compaction).
 func (s *Session) rewriteAll() error {
 	path, err := s.SavePath()
@@ -794,7 +794,7 @@ func (s *Session) rewriteAll() error {
 			return fmt.Errorf("session: write message: %w", err)
 		}
 	}
-	// A turn lease lives only as an append-only "lease" record; truncating the
+	// A turn lease lives only as an append-only "lease" record; replacing the
 	// file here would erase it (widening the cross-process binding-steal window
 	// mid-turn — e.g. when the first-turn MarkHookStarted forces this rewrite).
 	// Re-emit an active lease after the meta+messages so it survives the rewrite.
@@ -807,9 +807,6 @@ func (s *Session) rewriteAll() error {
 		}
 	}
 
-	// Truncate in place rather than rename a temp file over the transcript:
-	// a rename moves the sessions directory's mtime, which the server's store
-	// watch reads as "a session appeared" (see storeFingerprint).
 	mu := transcriptLock(path)
 	mu.Lock()
 	// The file being replaced may hold settings another *Session appended
@@ -826,7 +823,7 @@ func (s *Session) rewriteAll() error {
 		}
 	}
 	if err == nil {
-		err = os.WriteFile(path, buf.Bytes(), 0o600)
+		err = replaceTranscript(path, buf.Bytes())
 	}
 	if err == nil {
 		s.tornTail = false
@@ -845,6 +842,51 @@ func (s *Session) rewriteAll() error {
 	s.forceRewrite = false
 	s.rewriteIsContent = false
 	return nil
+}
+
+// transcriptTempSuffix names the file a rewrite is staged in, beside the
+// transcript. It must not end in .jsonl, or a directory scan would list the
+// staging file as a session (see IsTranscriptName).
+const transcriptTempSuffix = ".tmp"
+
+// replaceTranscript swaps a transcript's content for data by staging it in a
+// sibling file and renaming that over the original. Truncating in place left
+// the whole history at stake for as long as the write took — megabytes, for a
+// long session — so a crash in that window, or a full disk, cost the
+// conversation; a reader in another process could meet the file half written.
+// The rename makes the old content the only thing either of them can see until
+// the new one is complete on disk.
+func replaceTranscript(path string, data []byte) error {
+	tmp := path + transcriptTempSuffix
+	err := writeFileSync(tmp, data)
+	if err == nil {
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+	}
+	_ = os.Remove(tmp)
+	// Windows refuses the rename while another process holds the transcript
+	// open, and a transcript that is a symlink or sits in an unwritable
+	// directory cannot be staged at all. Write in place rather than fail a
+	// save that the old path would have completed.
+	return os.WriteFile(path, data, 0o600)
+}
+
+// writeFileSync is os.WriteFile plus an fsync, so the rename that follows
+// never publishes a file whose content is still only in the page cache.
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if serr := f.Sync(); err == nil {
+		err = serr
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // foreignSettings returns, for each setting kept as an appended record, the
@@ -1910,6 +1952,7 @@ func DeleteSession(id string) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("session: remove %s: %w", path, err)
 	}
+	_ = os.Remove(path + transcriptTempSuffix) // a rewrite a crash left staged
 	return nil
 }
 
