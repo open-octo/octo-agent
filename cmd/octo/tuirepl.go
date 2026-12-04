@@ -144,6 +144,16 @@ func runTUI(cfg replConfig) int {
 
 	// Final save on exit (mirrors runREPL's exit save). Unbind before saving so
 	// other entries see the session as released once the TUI process exits.
+	if err := checkSessionOwnership(cfg.session); err != nil && !cfg.noSave {
+		// Taken over while this window sat idle: the transcript, and the
+		// binding on it, are the other entry's now. Saving would write this
+		// process's history over theirs, and unbinding would release a
+		// binding that is not this process's to release.
+		if !cfg.verbosity.quiet() {
+			fmt.Fprintf(cfg.stderr, "octo: %v\n", err)
+		}
+		return 0
+	}
 	if !cfg.noSave {
 		cfg.session.SyncFrom(cfg.a.History)
 		cfg.session.Unbind(agent.EntryTUI)

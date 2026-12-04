@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"time"
 
@@ -74,6 +75,67 @@ func holdTurnLease(sess *agent.Session) (release func()) {
 		if ownsOnDisk(sess.ID, entry) {
 			_ = sess.ClearLease()
 		}
+	}
+}
+
+// errSessionTakenOver is returned for a turn on a session another entry now
+// owns, or has written to since this process last did.
+type errSessionTakenOver struct {
+	owner string // "" when the other entry has released it again
+	id    string
+}
+
+func (e *errSessionTakenOver) Error() string {
+	who := "another entry"
+	if e.owner != "" {
+		who = e.owner
+	}
+	return fmt.Sprintf("This session was taken over by %s, so this window can no longer write to it. "+
+		"Continue there, or take it back with: octo -c %s --take-over", who, e.id)
+}
+
+// checkSessionOwnership reports an *errSessionTakenOver when the transcript on
+// disk no longer belongs to this process.
+//
+// A takeover is only refused while a turn holds its lease. Between turns the
+// Web UI or an IM channel may take the session, run turns of its own and let
+// go again — and this process, which works from the history in its memory and
+// never re-reads the transcript, would not notice. Its next turn would answer
+// from a conversation missing the other entry's turns and write the result
+// after them; its next rewrite would drop them.
+//
+// So a turn is refused when the transcript names a different owner, or names
+// none but holds messages this process did not write. Unbound with nothing
+// new in it is not a takeover — the binding was released without the session
+// being used — and is claimed back.
+func checkSessionOwnership(sess *agent.Session) error {
+	if sess == nil {
+		return nil
+	}
+	entry := sess.Owner()
+	if entry == "" {
+		return nil
+	}
+	path, err := sess.SavePath()
+	if err != nil {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil // not saved yet: nobody else can have it
+	}
+	onDisk, err := agent.LoadSession(sess.ID)
+	if err != nil {
+		return nil // unreadable is not evidence of a takeover
+	}
+	switch owner := onDisk.Owner(); {
+	case owner == entry:
+		return nil
+	case owner == "" && len(onDisk.Messages) == len(sess.Messages):
+		sess.Bind(entry, false)
+		_ = sess.Save()
+		return nil
+	default:
+		return &errSessionTakenOver{owner: owner, id: sess.ShortID()}
 	}
 }
 

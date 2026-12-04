@@ -110,6 +110,13 @@ transcript. The lease is written, renewed and cleared only while the transcript
 on disk still names this entry as the owner, so a takeover that did go through
 keeps its own lease.
 
+A lease only covers a running turn. Between turns another entry may take the
+session, and this process never re-reads the transcript, so before each turn —
+and before the save on exit — it checks the file (`checkSessionOwnership`). If
+another entry owns the session, or has written to it and let go again, the
+turn is refused with a notice naming `octo -c <id> --take-over`, and the exit
+neither saves nor unbinds.
+
 `cmd/octo/tuirepl.go` binds when starting/resuming a TUI session and unbinds
 (and saves) on exit. Because the CLI/TUI owns the process, it does not reload
 from disk before binding; it writes its binding directly and saves.

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,4 +114,85 @@ func TestHoldTurnLease_DoesNotCreateATranscript(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("lease created a transcript for an unsaved session: %v", err)
 	}
+}
+
+// TestCheckSessionOwnership covers what a window finds on disk when it comes
+// back to a session after sitting idle.
+func TestCheckSessionOwnership(t *testing.T) {
+	// takeOver is the other entry: it binds a fresh copy, optionally runs a
+	// turn of its own, and optionally lets go again, as the server does.
+	takeOver := func(t *testing.T, id string, addMessage, release bool) {
+		t.Helper()
+		other, err := agent.LoadSession(id)
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		other.Bind(agent.EntryWeb, true)
+		if addMessage {
+			other.Messages = append(other.Messages, agent.NewAssistantMessage("from the web"))
+		}
+		if release {
+			other.Unbind(agent.EntryWeb)
+		}
+		if err := other.Save(); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+
+	t.Run("still ours", func(t *testing.T) {
+		sess := boundSession(t, agent.EntryTUI)
+		if err := checkSessionOwnership(sess); err != nil {
+			t.Fatalf("own session refused: %v", err)
+		}
+	})
+
+	t.Run("owned by another entry", func(t *testing.T) {
+		sess := boundSession(t, agent.EntryTUI)
+		takeOver(t, sess.ID, false, false)
+		err := checkSessionOwnership(sess)
+		var taken *errSessionTakenOver
+		if !errors.As(err, &taken) || taken.owner != agent.EntryWeb {
+			t.Fatalf("err = %v, want a takeover by %s", err, agent.EntryWeb)
+		}
+		if !strings.Contains(err.Error(), "octo -c "+sess.ShortID()+" --take-over") {
+			t.Fatalf("message does not say how to take the session back: %q", err.Error())
+		}
+	})
+
+	// The case a bare owner check misses: the other entry is gone again, but
+	// its turn is in the transcript and not in this process's history.
+	t.Run("used and released by another entry", func(t *testing.T) {
+		sess := boundSession(t, agent.EntryTUI)
+		takeOver(t, sess.ID, true, true)
+		var taken *errSessionTakenOver
+		if err := checkSessionOwnership(sess); !errors.As(err, &taken) {
+			t.Fatalf("err = %v, want a takeover: the transcript holds a turn this process never saw", err)
+		}
+	})
+
+	t.Run("released without being used is claimed back", func(t *testing.T) {
+		sess := boundSession(t, agent.EntryTUI)
+		takeOver(t, sess.ID, false, true)
+		if err := checkSessionOwnership(sess); err != nil {
+			t.Fatalf("untouched session refused: %v", err)
+		}
+		onDisk, err := agent.LoadSession(sess.ID)
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if onDisk.Owner() != agent.EntryTUI {
+			t.Fatalf("owner on disk = %q, want it claimed back for %s", onDisk.Owner(), agent.EntryTUI)
+		}
+	})
+
+	t.Run("not saved yet", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("HOME", tmp)
+		t.Setenv("USERPROFILE", tmp)
+		sess := agent.NewSession("m", "")
+		sess.Bind(agent.EntryTUI, false)
+		if err := checkSessionOwnership(sess); err != nil {
+			t.Fatalf("unsaved session refused: %v", err)
+		}
+	})
 }

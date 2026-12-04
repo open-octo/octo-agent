@@ -101,6 +101,12 @@ func runTurn(ctx context.Context, a *agent.Agent, cfg replConfig, sink ViewSink,
 		ctx = tools.WithSessionID(ctx, cfg.session.ID)
 	}
 	if !cfg.noSave {
+		// Refuse before anything reaches the model or the history: a session
+		// another entry has taken is no longer this process's to write.
+		if err := checkSessionOwnership(cfg.session); err != nil {
+			sink.Notice(err.Error())
+			return agent.Reply{}, err
+		}
 		defer holdTurnLease(cfg.session)()
 	}
 	turnInput := line
