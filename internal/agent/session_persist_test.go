@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -1387,5 +1388,78 @@ func TestStagedRewriteLeftover(t *testing.T) {
 	}
 	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 		t.Fatalf("staging file survived its session's deletion: %v", err)
+	}
+}
+
+// TestRewrite_StagingFailureKeepsTheTranscript: when the new content cannot be
+// staged — a full disk, in practice — the save must fail with the transcript as
+// it was. Falling back to an in-place write there truncated the file and then
+// failed for the same reason, which is the loss staging exists to prevent.
+func TestRewrite_StagingFailureKeepsTheTranscript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Opening a directory for writing is "access denied" there, which is
+		// the one staging failure that does fall back.
+		t.Skip("cannot provoke a non-permission staging failure on Windows")
+	}
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage("one"), NewAssistantMessage("two")}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+	before, _ := os.ReadFile(path)
+	// A directory where the staging file goes: creating it fails, and not for
+	// want of permission.
+	if err := os.Mkdir(path+transcriptTempSuffix, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	sess.TruncateTo(1)
+	if err := sess.Save(); err == nil {
+		t.Fatal("save succeeded with nowhere to stage the rewrite")
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("transcript changed by a rewrite that failed: %d bytes, was %d", len(after), len(before))
+	}
+}
+
+// TestRewrite_FallsBackWhenStagingIsNotPermitted: a sessions directory this
+// process may not create files in still holds transcripts it may write. The
+// rewrite goes in place, as it always used to, instead of failing the save.
+func TestRewrite_FallsBackWhenStagingIsNotPermitted(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory mode that denies creating files")
+	}
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage("one"), NewAssistantMessage("two")}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	sess.TruncateTo(1)
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(got.Messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(got.Messages))
 	}
 }

@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -813,17 +815,35 @@ func (s *Session) rewriteAll() error {
 	// since this one read it — a PATCH or a binding change made mid-turn
 	// through a freshly loaded copy. Re-emit them after the content, where
 	// they override the header on load like any appended record.
+	//
+	// The transcript lock keeps this process's other writers out, but not
+	// another process's: one appending between the read here and the rename
+	// would have its record replaced along with the file. So the file's size
+	// is checked again once the new content is staged, and the read is redone
+	// if it moved. That leaves the instant between the check and the rename.
 	var foreign []sessionRecord
-	if old, rerr := os.ReadFile(path); rerr == nil {
-		foreign = s.foreignSettings(old, ownBinding, boundEntry, boundAt, leaseEntry, leaseExpires)
-		for _, rec := range foreign {
-			if err = enc.Encode(rec); err != nil {
-				break
+	ownLen := buf.Len()
+	for attempt := 0; ; attempt++ {
+		buf.Truncate(ownLen)
+		foreign = nil
+		oldSize := int64(-1)
+		if old, rerr := os.ReadFile(path); rerr == nil {
+			oldSize = int64(len(old))
+			foreign = s.foreignSettings(old, ownBinding, boundEntry, boundAt, leaseEntry, leaseExpires)
+			for _, rec := range foreign {
+				if err = enc.Encode(rec); err != nil {
+					break
+				}
 			}
 		}
-	}
-	if err == nil {
-		err = replaceTranscript(path, buf.Bytes())
+		if err != nil {
+			break
+		}
+		var retry bool
+		retry, err = replaceTranscript(path, buf.Bytes(), oldSize, attempt < 2)
+		if !retry {
+			break
+		}
 	}
 	if err == nil {
 		s.tornTail = false
@@ -856,20 +876,38 @@ const transcriptTempSuffix = ".tmp"
 // conversation; a reader in another process could meet the file half written.
 // The rename makes the old content the only thing either of them can see until
 // the new one is complete on disk.
-func replaceTranscript(path string, data []byte) error {
+//
+// It reports retry, changing nothing, when mayRetry is set and the transcript
+// is no longer oldSize bytes long: someone appended to it while data was being
+// staged, and data was built without that record.
+//
+// Two cases fall back to writing in place, as every rewrite used to, rather
+// than fail a save that would otherwise have gone through: the staging file
+// cannot be created for want of permission, or the rename is refused, which
+// Windows does while another process holds the transcript open. Any other
+// staging failure — a full disk above all — is returned with the transcript
+// untouched: writing in place then would truncate it and fail the same way.
+func replaceTranscript(path string, data []byte, oldSize int64, mayRetry bool) (retry bool, err error) {
 	tmp := path + transcriptTempSuffix
-	err := writeFileSync(tmp, data)
-	if err == nil {
-		if err = os.Rename(tmp, path); err == nil {
-			return nil
+	if err := writeFileSync(tmp, data); err != nil {
+		_ = os.Remove(tmp)
+		if !errors.Is(err, fs.ErrPermission) {
+			return false, err
+		}
+		slog.Warn("session: cannot stage a transcript rewrite, writing in place", "err", err)
+		return false, os.WriteFile(path, data, 0o600)
+	}
+	if mayRetry && oldSize >= 0 {
+		if info, serr := os.Stat(path); serr == nil && info.Size() != oldSize {
+			return true, nil
 		}
 	}
-	_ = os.Remove(tmp)
-	// Windows refuses the rename while another process holds the transcript
-	// open, and a transcript that is a symlink or sits in an unwritable
-	// directory cannot be staged at all. Write in place rather than fail a
-	// save that the old path would have completed.
-	return os.WriteFile(path, data, 0o600)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		slog.Warn("session: cannot rename a staged transcript rewrite, writing in place", "err", err)
+		return false, os.WriteFile(path, data, 0o600)
+	}
+	return false, nil
 }
 
 // writeFileSync is os.WriteFile plus an fsync, so the rename that follows
