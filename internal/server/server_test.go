@@ -81,6 +81,51 @@ func TestHandleListSessions(t *testing.T) {
 	}
 }
 
+// TestHandleListSessions_ReturnsEverySession: the list used to stop at the 50
+// most recent sessions and report has_more=false, so an older conversation
+// could not be reached from the UI at all (#2759).
+func TestHandleListSessions_ReturnsEverySession(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	srv := mustServer(t, Config{Addr: "127.0.0.1:0", Tools: false})
+	const total = 60
+	for i := 0; i < total; i++ {
+		if err := agent.NewSession("stub-model", "").Save(); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+
+	list := func(target string) (int, sessionListResponse) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		serveLoopback(srv.mux, w, httptest.NewRequest(http.MethodGet, target, nil))
+		var body sessionListResponse
+		if w.Code == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w.Code, body
+	}
+
+	if code, body := list("/api/sessions"); code != http.StatusOK || len(body.Sessions) != total || body.HasMore {
+		t.Fatalf("GET /api/sessions = %d, %d sessions, has_more=%v; want 200, %d, false", code, len(body.Sessions), body.HasMore, total)
+	}
+	if code, body := list("/api/sessions?limit=1"); code != http.StatusOK || len(body.Sessions) != 1 || !body.HasMore {
+		t.Fatalf("limit=1 = %d, %d sessions, has_more=%v; want 200, 1, true", code, len(body.Sessions), body.HasMore)
+	}
+	if code, body := list("/api/sessions?limit=100"); code != http.StatusOK || len(body.Sessions) != total || body.HasMore {
+		t.Fatalf("limit=100 = %d, %d sessions, has_more=%v; want 200, %d, false", code, len(body.Sessions), body.HasMore, total)
+	}
+	for _, bad := range []string{"0", "-1", "abc"} {
+		if code, _ := list("/api/sessions?limit=" + bad); code != http.StatusBadRequest {
+			t.Fatalf("limit=%s = %d, want 400", bad, code)
+		}
+	}
+}
+
 func TestHandleGetSession_NotFound(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
