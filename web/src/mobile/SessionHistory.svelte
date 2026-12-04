@@ -4,7 +4,9 @@
   // type) or its "view all" link (unfocused, to browse without the keyboard).
   import { allSessions, matchesQuery, type FeedKind } from './feedGroups'
   import SessionCard from './SessionCard.svelte'
-  import { t } from '../lib/i18n'
+  import { t, tr } from '../lib/i18n'
+  import { sessionsHasMore, showToast } from '../lib/stores'
+  import { loadMoreSessions } from '../lib/sessionList'
 
   // query is bound from the shell, so it survives opening a result and
   // coming back to the list.
@@ -21,6 +23,21 @@
   $effect(() => {
     if (focus) input?.focus()
   })
+
+  // Only the most recent sessions are loaded; searching covers those, so the
+  // button stays while a query is typed too.
+  let loadingMore = $state(false)
+  async function loadMore() {
+    if (loadingMore) return
+    loadingMore = true
+    try {
+      await loadMoreSessions()
+    } catch {
+      showToast(tr('sidebar.load_more_failed'), 'error')
+    } finally {
+      loadingMore = false
+    }
+  }
 </script>
 
 <header class="dhead">
@@ -50,9 +67,25 @@
       <SessionCard {item} {onOpen} />
     {/each}
   {/if}
+  {#if $sessionsHasMore}
+    <button type="button" class="more" disabled={loadingMore} onclick={loadMore}>
+      {loadingMore ? $t('m.loading') : $t('sidebar.load_more')}
+    </button>
+  {/if}
 </div>
 
 <style>
+  .more {
+    display: block;
+    width: 100%;
+    margin: 4px 0 12px;
+    padding: 12px;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 14px;
+    color: var(--m-text-3);
+  }
   .dhead {
     flex: none;
     display: flex;

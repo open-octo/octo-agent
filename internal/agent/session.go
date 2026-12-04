@@ -1823,6 +1823,42 @@ func SessionMTime(id string) (time.Time, error) {
 	return info.ModTime(), nil
 }
 
+// SessionIDsByRecency returns the id of every session on disk, most recently
+// modified first — the order ListSessions returns them in — without opening a
+// single transcript. It is how a caller that wants only some of the sessions
+// decides which ones to load.
+func SessionIDsByRecency() ([]string, error) {
+	dir, err := sessionsDir()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("session: readdir %s: %w", dir, err)
+	}
+	type item struct {
+		id  string
+		mod time.Time
+	}
+	items := make([]item, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !IsTranscriptName(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue // removed since the directory was read
+		}
+		items = append(items, item{id: strings.TrimSuffix(e.Name(), ".jsonl"), mod: info.ModTime()})
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].mod.After(items[j].mod) })
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.id
+	}
+	return ids, nil
+}
+
 // ListSessions returns up to n most-recently-modified sessions from
 // ~/.octo/sessions/, newest first (by file mtime).
 func ListSessions(n int) ([]*Session, error) {

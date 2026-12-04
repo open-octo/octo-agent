@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { get } from 'svelte/store'
-import { sessions } from './stores'
+import { sessions, sessionIds } from './stores'
 import { isUnread, markSessionSeen, markActiveSessionSeenOnLeave, touchSession, reconcileSeen, sessionSeenAt, sessionTouchedAt } from './unread'
 
 // jsdom under Node 26 exposes no localStorage (the built-in one needs
@@ -26,7 +26,28 @@ beforeEach(() => {
   localStorage.clear()
   sessionSeenAt.set({})
   sessionTouchedAt.set({})
+  sessionIds.set([])
   sessions.set([])
+})
+
+// The list is paged: a session missing from it may only be not loaded, and
+// forgetting what the user had read of it would bring its dot back — or lose
+// it — the moment the session was loaded again.
+describe('reconcileSeen on a paged list', () => {
+  it('keeps the record of a session the server has but the list does not', () => {
+    sessionSeenAt.set({ loaded: T0, older: T0, deleted: T0 })
+    sessionIds.set(['loaded', 'older'])
+
+    reconcileSeen([sess('loaded', T0)])
+
+    expect(get(sessionSeenAt)).toEqual({ loaded: T0, older: T0 })
+  })
+
+  it('does not invent a record for a session it has never listed', () => {
+    sessionIds.set(['loaded', 'older'])
+    reconcileSeen([sess('loaded', T0)])
+    expect(Object.keys(get(sessionSeenAt))).toEqual(['loaded'])
+  })
 })
 
 describe('reconcileSeen', () => {

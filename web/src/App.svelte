@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { view, sessions, sessionGroups, pinnedSessions, collapsedSessions, activeSessionId, onboardPhase, openAgentSession, chatShowReasoning, globalPermissionMode, globalReasoningEffort, nativeShell, mobileShell, panelContent, panelExpanded, cmdkOpen, settingsModalOpen, createNewSession, clearPendingSessionOpts, isDesktopShell, readLastRoute, writeLastRoute } from './lib/stores'
+  import { view, sessions, sessionIds, sessionGroups, pinnedSessions, collapsedSessions, activeSessionId, onboardPhase, openAgentSession, chatShowReasoning, globalPermissionMode, globalReasoningEffort, nativeShell, mobileShell, panelContent, panelExpanded, cmdkOpen, settingsModalOpen, createNewSession, clearPendingSessionOpts, isDesktopShell, readLastRoute, writeLastRoute } from './lib/stores'
   import MobileApp from './mobile/MobileApp.svelte'
   import { pinnedLocale } from './mobile/language'
   import { ws, wsState } from './lib/ws'
@@ -9,6 +9,7 @@
   import { checkAuth } from './lib/auth'
   import { get } from 'svelte/store'
   import * as api from './lib/api'
+  import { fetchSessionList } from './lib/sessionList'
   import { installExternalLinkInterceptor } from './lib/externalLinks'
   import { installLaStorageBridge } from './lib/laStorage'
   import { loadLanding, loadLightApps, onStartScreen } from './lib/stores'
@@ -213,7 +214,9 @@
     // Note this subscription fires immediately with the store's initial [],
     // before the list has been fetched. pruneSessions ignores an empty list
     // for exactly that reason — see the comment there.
-    const stopPanelGC = sessions.subscribe(list => pruneSessions(list.map(s => s.id)))
+    // The list is paged: a session absent from it may only be not loaded, so
+    // "exists" is the loaded rows plus every id the server reported.
+    const stopPanelGC = sessions.subscribe(list => pruneSessions([...get(sessionIds), ...list.map(s => s.id)]))
     const cleanup = () => { cancelled = true; uninstallLinks(); stopHeartbeat(); stopPanelGC(); ws.disconnect() }
     // The onboard-status read is issued alongside the auth probe rather than
     // after it, taking one serial round trip out of every cold start. checkAuth
@@ -326,7 +329,7 @@
     // Pull the authoritative session list from the server into the stores.
     // Shared by the reconciliation paths below; never touches activeSessionId.
     const refreshSessionsFromServer = () => {
-      api.listSessions().then((data: any) => {
+      fetchSessionList().then((data: any) => {
         const list = data.sessions ?? []
         sessions.set(list)
         chatShowReasoning.update(m => {
@@ -450,7 +453,9 @@
 
     // The sidebar's only source of session rows — nothing pushes the list
     // over the WS, only per-session deltas (session_update / session_activity).
-    api.listSessions().then((data: any) => {
+    // Ask for the session about to be restored by id: it may be older than
+    // the first page, and the restore below only trusts what is in the list.
+    fetchSessionList(readLastRoute()?.sid).then((data: any) => {
       const list = data.sessions ?? []
       if (list.length > 0) {
         sessions.set(list)

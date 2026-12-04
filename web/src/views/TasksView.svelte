@@ -5,6 +5,7 @@
   import { confirmDialog } from '../lib/confirm'
   import { get } from 'svelte/store'
   import * as api from '../lib/api'
+  import { fetchSessionList } from '../lib/sessionList'
   import StatusTag from '../components/ui/StatusTag.svelte'
   import StatCard from '../components/ui/StatCard.svelte'
 
@@ -105,7 +106,7 @@
         // best-effort: the task already started, so its failure must not
         // abort activating the session or read as "Failed to run task".
         const [data, org] = await Promise.all([
-          api.listSessions(),
+          fetchSessionList(),
           api.listSessionGroups().catch(() => null),
         ])
         sessions.set(data.sessions ?? [])

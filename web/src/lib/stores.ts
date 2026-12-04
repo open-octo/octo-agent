@@ -313,6 +313,12 @@ export function dropLightApp(slug: string) {
 
 // Sessions
 export const sessions = writable<Session[]>([])
+// The list is paged (see sessionList.ts): `sessions` holds the loaded ones,
+// sessionIds every id the server has, sessionsHasMore whether older sessions
+// are left to load. Until the first fetch sessionIds is empty, which readers
+// treat as "unknown", not "none".
+export const sessionIds = writable<string[]>([])
+export const sessionsHasMore = writable(false)
 export const activeSessionId = writable<string | null>(null)
 
 // Last view/session on screen before the tab or window closed, so a cold

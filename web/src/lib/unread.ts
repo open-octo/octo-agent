@@ -17,7 +17,7 @@
 // stamps a local time in `sessionTouchedAt` instead. Whichever is later is the
 // session's last change.
 import { writable, get } from 'svelte/store'
-import { sessions } from './stores'
+import { sessions, sessionIds } from './stores'
 import type { Session } from './types'
 
 const KEY = 'octo.session-seen'
@@ -145,6 +145,9 @@ export function markActiveSessionSeenOnLeave(activeId: () => string | null): () 
  * a screen of dots: a session this browser has never listed counts as read at
  * whatever its current updated_at is, and only changes after that mark it
  * unread. Pruning keeps the map from growing forever as sessions are deleted.
+ * The list is paged, so a session missing from it may only be not loaded:
+ * a record is kept for as long as the server still has the session
+ * (sessionIds), and dropped when it is in neither.
  * An empty list is ignored — that's boot, or a failed fetch, not "every
  * session is gone", and pruning on it would wipe every pending dot.
  *
@@ -169,6 +172,9 @@ export function reconcileSeen(list: Session[]) {
       if (at === 0) continue
       next[s.id] = at
       changed = true
+    }
+    for (const id of get(sessionIds)) {
+      if (!(id in next) && m[id] !== undefined) next[id] = m[id]
     }
     for (const id of Object.keys(m)) {
       if (!(id in next)) changed = true
