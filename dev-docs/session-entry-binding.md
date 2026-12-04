@@ -98,7 +98,18 @@ The binding is acquired at:
 
 ## CLI / TUI
 
-`cmd/octo/chat.go` binds on create/resume and unbinds before exit.
+`cmd/octo/chat.go` binds on create/resume and unbinds before exit. A resume
+saves the binding at once, so other entries see the session as taken before its
+first turn rather than after it.
+
+Every turn holds a lease for as long as it runs (`holdTurnLease`,
+`cmd/octo/turnlease.go`): written at turn start, renewed every minute, cleared
+at turn end. Without it the server could not tell a TUI turn was in flight and
+allowed a forced takeover mid-turn, after which both processes wrote the same
+transcript. The lease is written, renewed and cleared only while the transcript
+on disk still names this entry as the owner, so a takeover that did go through
+keeps its own lease.
+
 `cmd/octo/tuirepl.go` binds when starting/resuming a TUI session and unbinds
 (and saves) on exit. Because the CLI/TUI owns the process, it does not reload
 from disk before binding; it writes its binding directly and saves.

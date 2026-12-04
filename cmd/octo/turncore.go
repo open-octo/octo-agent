@@ -100,6 +100,9 @@ func runTurn(ctx context.Context, a *agent.Agent, cfg replConfig, sink ViewSink,
 	if cfg.session != nil {
 		ctx = tools.WithSessionID(ctx, cfg.session.ID)
 	}
+	if !cfg.noSave {
+		defer holdTurnLease(cfg.session)()
+	}
 	turnInput := line
 
 	// Drain anything that accumulated before this turn started — in practice a

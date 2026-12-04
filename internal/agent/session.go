@@ -274,6 +274,13 @@ const (
 	EntrySetup   = "setup"
 )
 
+// Owner returns the entry the session is bound to, or "" when it is unbound.
+func (s *Session) Owner() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.BoundEntry
+}
+
 // IsBound reports whether the session is bound to any entry.
 func (s *Session) IsBound() bool {
 	s.mu.Lock()
