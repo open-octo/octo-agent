@@ -144,15 +144,17 @@ func runTUI(cfg replConfig) int {
 
 	// Final save on exit (mirrors runREPL's exit save). Unbind before saving so
 	// other entries see the session as released once the TUI process exits.
-	if err := checkSessionOwnership(cfg.session); err != nil && !cfg.noSave {
-		// Taken over while this window sat idle: the transcript, and the
-		// binding on it, are the other entry's now. Saving would write this
-		// process's history over theirs, and unbinding would release a
-		// binding that is not this process's to release.
-		if !cfg.verbosity.quiet() {
-			fmt.Fprintf(cfg.stderr, "octo: %v\n", err)
+	if !cfg.noSave {
+		if _, err := checkSessionOwnership(cfg.session, agent.EntryTUI); err != nil {
+			// Taken over while this window sat idle: the transcript, and the
+			// binding on it, are the other entry's now. Saving would write
+			// this process's history over theirs, and unbinding would release
+			// a binding that is not this process's to release.
+			if !cfg.verbosity.quiet() {
+				fmt.Fprintf(cfg.stderr, "octo: %v\n", err)
+			}
+			return 0
 		}
-		return 0
 	}
 	if !cfg.noSave {
 		cfg.session.SyncFrom(cfg.a.History)
@@ -412,7 +414,13 @@ type tuiModel struct {
 
 	// turnRunning is true between starting a turn and turnFinishedMsg.
 	turnRunning bool
-	cancelTurn  context.CancelFunc
+	// sessionWrite is the turn's (or /compact's) claim on the transcript,
+	// from its start until the save that follows it; see beginSessionWrite.
+	sessionWrite *sessionWrite
+	// takeoverShown records that the takeover notice is on screen, so turns
+	// nobody typed (background notices, loop wakeups) don't repeat it.
+	takeoverShown bool
+	cancelTurn    context.CancelFunc
 
 	// wakeupTimer is the armed in-session loop wakeup (schedule_wakeup tool),
 	// nil when no loop is running. loopActive mirrors it for the activity line.
@@ -972,6 +980,17 @@ func (m *tuiModel) startTurnEchoRestore(line, echo, restore string) tea.Cmd {
 		m.goalEditPending = false
 		m.printlnBlock(noticeStyle.Render("Goal edit cancelled"))
 	}
+	if !m.claimSessionWrite(restore != "") {
+		// Nothing was started: put a typed message back in the input box and
+		// drop what was queued behind it, which would only be refused in turn.
+		if restore != "" && strings.TrimSpace(m.ta.Value()) == "" {
+			m.ta.SetValue(restore)
+			m.ta.CursorEnd()
+			_ = m.updateTextAreaHeight()
+		}
+		m.queue = nil
+		return m.flushPrints()
+	}
 	m.turnRunning = true
 	m.turnStart = time.Now()
 	m.spinnerFrame = 0
@@ -1016,6 +1035,42 @@ func (m *tuiModel) startTurnEchoRestore(line, echo, restore string) tea.Cmd {
 	return m.startTicker()
 }
 
+// claimSessionWrite claims the transcript for a turn or a /compact about to
+// start, and reports whether it may. On a session another entry has taken it
+// prints why — once, unless announce is set — and starts nothing: the check
+// runs here, before any state changes, so a refusal leaves no half-started
+// turn behind. A no-op under --no-save, which never writes the session.
+func (m *tuiModel) claimSessionWrite(announce bool) bool {
+	if m.cfg.noSave || m.cfg.session == nil {
+		return true
+	}
+	w, err := beginSessionWrite(m.cfg.session, agent.EntryTUI)
+	if err != nil {
+		if announce || !m.takeoverShown {
+			m.printlnBlock(noticeStyle.Render(err.Error()))
+		}
+		m.takeoverShown = true
+		return false
+	}
+	m.takeoverShown = false
+	m.sessionWrite = w
+	return true
+}
+
+// sessionWritable is claimSessionWrite's check alone, for a command that
+// writes the session on the spot (/clear, /save) rather than over a turn.
+func (m *tuiModel) sessionWritable() bool {
+	if m.cfg.noSave || m.cfg.session == nil {
+		return true
+	}
+	if _, err := checkSessionOwnership(m.cfg.session, agent.EntryTUI); err != nil {
+		m.printlnBlock(noticeStyle.Render(err.Error()))
+		m.takeoverShown = true
+		return false
+	}
+	return true
+}
+
 // startCompact launches an explicit /compact in a background goroutine. It
 // reuses the turn machinery: the sink streams EventCompact* events so the live
 // "Compacting…" spinner and the success/reclaim notice render exactly as
@@ -1023,6 +1078,9 @@ func (m *tuiModel) startTurnEchoRestore(line, echo, restore string) tea.Cmd {
 // (nothing foldable) or error gets its own scrollback notice, since those
 // don't ride the compaction events.
 func (m *tuiModel) startCompact() tea.Cmd {
+	if !m.claimSessionWrite(true) {
+		return m.flushPrints()
+	}
 	m.turnRunning = true
 	m.turnStart = time.Now()
 	m.spinnerFrame = 0
@@ -2328,6 +2386,10 @@ func (m *tuiModel) handleTurnFinished(err error) (tea.Model, tea.Cmd) {
 			m.cfg.afterFirstSave = nil
 		}
 	}
+	// Only now, with the turn's content saved: a lease dropped when the model
+	// finished would leave the save itself open to a takeover.
+	m.sessionWrite.End()
+	m.sessionWrite = nil
 
 	// An aborted or errored turn parks the goal-continuation loop: an
 	// interrupt means the user said stop, and chaining onto a persistent

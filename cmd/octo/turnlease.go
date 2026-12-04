@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/open-octo/octo-agent/internal/agent"
@@ -17,141 +18,184 @@ var (
 	turnLeaseRenew = time.Minute
 )
 
-// holdTurnLease marks the session as having a turn in flight, for other
-// processes, until the returned function is called.
-//
-// The binding says which entry owns a session; the lease says that entry is
-// mid-turn, and is what `octo serve` checks before it lets the Web UI or an IM
-// channel take a session over. Only the server used to write one. A TUI turn
-// was therefore invisible to it: the takeover went through, and this process —
-// which never re-reads the transcript — kept writing its own history into a
-// file the other entry now also wrote to.
-//
-// The lease is renewed while the turn runs, since a turn here routinely
-// outlasts it. It is written, renewed and cleared only while the transcript on
-// disk still names this process's entry as the owner: after a takeover that did
-// go through (the lease lapsed across a suspend, say) the lease on disk is the
-// new owner's and must not be overwritten or cleared.
-func holdTurnLease(sess *agent.Session) (release func()) {
-	noop := func() {}
-	if sess == nil {
-		return noop
-	}
-	entry := sess.Owner()
-	if entry == "" {
-		return noop
-	}
-	// Not saved yet: no other process can see the session, let alone take it,
-	// and writing a lease would create a transcript with no meta header.
-	if path, err := sess.SavePath(); err != nil {
-		return noop
-	} else if _, err := os.Stat(path); err != nil {
-		return noop
-	}
-	if !renewTurnLease(sess, entry) {
-		return noop
-	}
-
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		t := time.NewTicker(turnLeaseRenew)
-		defer t.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-t.C:
-				if !renewTurnLease(sess, entry) {
-					return
-				}
-			}
-		}
-	}()
-	return func() {
-		close(stop)
-		<-done
-		if ownsOnDisk(sess.ID, entry) {
-			_ = sess.ClearLease()
-		}
-	}
-}
-
-// errSessionTakenOver is returned for a turn on a session another entry now
-// owns, or has written to since this process last did.
+// errSessionTakenOver is returned when the transcript on disk is no longer
+// this process's to write: another entry owns it, or something else has
+// written to it since this process last did.
 type errSessionTakenOver struct {
-	owner string // "" when the other entry has released it again
+	owner string // who holds it now; "" when it was used and released again
+	self  string // this process's own entry
 	id    string
 }
 
 func (e *errSessionTakenOver) Error() string {
 	who := "another entry"
-	if e.owner != "" {
+	switch e.owner {
+	case "":
+	case e.self:
+		who = "another terminal window"
+	default:
 		who = e.owner
 	}
 	return fmt.Sprintf("This session was taken over by %s, so this window can no longer write to it. "+
-		"Continue there, or take it back with: octo -c %s --take-over", who, e.id)
+		"Close this window and continue there, or close it and take the session back with: octo -c %s --take-over", who, e.id)
 }
 
 // checkSessionOwnership reports an *errSessionTakenOver when the transcript on
-// disk no longer belongs to this process.
+// disk is no longer this process's to write. It writes nothing. unclaimed is
+// set when nobody owns the session and nothing in it is new: not a takeover,
+// but this process's binding is not on disk either.
 //
-// A takeover is only refused while a turn holds its lease. Between turns the
-// Web UI or an IM channel may take the session, run turns of its own and let
-// go again — and this process, which works from the history in its memory and
-// never re-reads the transcript, would not notice. Its next turn would answer
-// from a conversation missing the other entry's turns and write the result
-// after them; its next rewrite would drop them.
+// entry is this process's own entry, passed in rather than read from the
+// Session: a rewrite adopts whatever binding it finds on disk into the
+// Session's fields, so after a takeover those name the new owner.
 //
-// So a turn is refused when the transcript names a different owner, or names
-// none but holds messages this process did not write. Unbound with nothing
-// new in it is not a takeover — the binding was released without the session
-// being used — and is claimed back.
-func checkSessionOwnership(sess *agent.Session) error {
-	if sess == nil {
-		return nil
+// A lease only refuses a takeover while a turn runs. Between turns the Web UI
+// or an IM channel may take the session, run turns of its own and let go
+// again; a second terminal may resume it. This process works from the history
+// in its memory and never re-reads the transcript, so it would answer from a
+// conversation missing those turns, write the result after them, and drop them
+// on its next rewrite.
+//
+// "Written to since" is judged by the transcript's own content markers —
+// HistoryEpoch moves on a destructive rewrite, ContentUpdatedAt on any change
+// to the messages — and only when the file is AHEAD of this process: a save of
+// this process's that failed leaves its memory ahead instead, which is not a
+// takeover. Transcripts older than ContentUpdatedAt fall back to the count.
+func checkSessionOwnership(sess *agent.Session, entry string) (unclaimed bool, err error) {
+	if sess == nil || entry == "" {
+		return false, nil
 	}
-	entry := sess.Owner()
-	if entry == "" {
-		return nil
+	path, perr := sess.SavePath()
+	if perr != nil {
+		return false, nil
 	}
-	path, err := sess.SavePath()
-	if err != nil {
-		return nil
+	if _, serr := os.Stat(path); serr != nil {
+		return false, nil // not saved yet: nobody else can have it
 	}
-	if _, err := os.Stat(path); err != nil {
-		return nil // not saved yet: nobody else can have it
+	onDisk, lerr := agent.LoadSession(sess.ID)
+	if lerr != nil {
+		return false, nil // unreadable is not evidence of a takeover
 	}
-	onDisk, err := agent.LoadSession(sess.ID)
-	if err != nil {
-		return nil // unreadable is not evidence of a takeover
+	owner := onDisk.Owner()
+	ahead := onDisk.HistoryEpoch > sess.HistoryEpoch || onDisk.ContentUpdatedAt.After(sess.ContentUpdatedAt)
+	if onDisk.ContentUpdatedAt.IsZero() && sess.ContentUpdatedAt.IsZero() {
+		ahead = ahead || len(onDisk.Messages) > len(sess.Messages)
 	}
-	switch owner := onDisk.Owner(); {
-	case owner == entry:
-		return nil
-	case owner == "" && len(onDisk.Messages) == len(sess.Messages):
-		sess.Bind(entry, false)
-		_ = sess.Save()
-		return nil
-	default:
-		return &errSessionTakenOver{owner: owner, id: sess.ShortID()}
+	if (owner != "" && owner != entry) || ahead {
+		return false, &errSessionTakenOver{owner: owner, self: entry, id: sess.ShortID()}
 	}
+	return owner == "", nil
 }
 
-// renewTurnLease writes a fresh lease if the session is still this entry's on
-// disk, and reports whether it did.
-func renewTurnLease(sess *agent.Session, entry string) bool {
-	if !ownsOnDisk(sess.ID, entry) {
+// sessionWrite is one stretch during which this process writes its session —
+// a turn or a /compact, up to and including the save that follows it.
+type sessionWrite struct {
+	sess  *agent.Session
+	entry string
+
+	mu      sync.Mutex
+	expires time.Time // the lease this process last wrote; zero if none
+
+	stop chan struct{}
+	done chan struct{}
+}
+
+// beginSessionWrite checks that the session is still this process's, then
+// marks it as having a turn in flight until End is called.
+//
+// The binding says which entry owns a session; the lease says that entry is
+// mid-turn, and is what `octo serve` checks before it lets the Web UI or an IM
+// channel take a session over. Only the server used to write one, so a turn
+// here was invisible to it: the takeover went through, and both processes then
+// wrote the same transcript. The lease is renewed while the stretch lasts,
+// since a turn here routinely outlasts it.
+//
+// A session not on disk yet gets no lease: nothing else can see it, and a
+// lease record would create its transcript with no meta header.
+func beginSessionWrite(sess *agent.Session, entry string) (*sessionWrite, error) {
+	unclaimed, err := checkSessionOwnership(sess, entry)
+	if err != nil {
+		return nil, err
+	}
+	w := &sessionWrite{sess: sess, entry: entry}
+	if sess == nil || entry == "" {
+		return w, nil
+	}
+	if path, perr := sess.SavePath(); perr != nil {
+		return w, nil
+	} else if _, serr := os.Stat(path); serr != nil {
+		return w, nil
+	}
+	if unclaimed {
+		// Released without being used, or never published (a failed save on
+		// resume). Put this process's binding on disk: the lease means nothing
+		// to another entry on a session that reads as free.
+		sess.Bind(entry, false)
+		if err := sess.Save(); err != nil {
+			return w, nil
+		}
+	}
+	if !w.writeLease() {
+		return w, nil
+	}
+	w.stop, w.done = make(chan struct{}), make(chan struct{})
+	go w.renew()
+	return w, nil
+}
+
+func (w *sessionWrite) writeLease() bool {
+	expires := time.Now().Add(turnLease)
+	if err := w.sess.WriteLease(w.entry, expires); err != nil {
 		return false
 	}
-	return sess.WriteLease(entry, time.Now().Add(turnLease)) == nil
+	w.mu.Lock()
+	w.expires = expires
+	w.mu.Unlock()
+	return true
 }
 
-// ownsOnDisk reports whether the transcript on disk names entry as the
-// session's owner. The file is the authority: another process changes the
-// binding there, not in this process's memory.
-func ownsOnDisk(id, entry string) bool {
-	onDisk, err := agent.LoadSession(id)
-	return err == nil && onDisk.Owner() == entry
+// renew extends the lease until End, or until the transcript names another
+// owner — after a takeover that did go through (the lease lapsed across a
+// suspend, say) the lease on disk is the new owner's. A transcript that cannot
+// be read just now is tried again on the next tick.
+func (w *sessionWrite) renew() {
+	defer close(w.done)
+	t := time.NewTicker(turnLeaseRenew)
+	defer t.Stop()
+	for {
+		select {
+		case <-w.stop:
+			return
+		case <-t.C:
+			onDisk, err := agent.LoadSession(w.sess.ID)
+			if err != nil {
+				continue
+			}
+			if onDisk.Owner() != w.entry {
+				return
+			}
+			w.writeLease()
+		}
+	}
+}
+
+// End stops renewing and clears the lease — if the lease on disk is still the
+// one this stretch wrote. Another owner's, or another terminal's on the same
+// entry, is left alone.
+func (w *sessionWrite) End() {
+	if w == nil || w.stop == nil {
+		return
+	}
+	close(w.stop)
+	<-w.done
+	w.mu.Lock()
+	expires := w.expires
+	w.mu.Unlock()
+	onDisk, err := agent.LoadSession(w.sess.ID)
+	if err != nil || onDisk.Owner() != w.entry {
+		return
+	}
+	if onDisk.LeaseEntry == w.entry && onDisk.LeaseExpires.Equal(expires) {
+		_ = w.sess.ClearLease()
+	}
 }

@@ -1251,8 +1251,8 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			// Until it is on disk another entry sees the session as free, and
 			// the turn lease only protects a session it can see as ours.
 			if !*noSave {
-				if err := sess.Save(); err != nil {
-					slog.Debug("could not record the resumed session's binding", "err", err)
+				if err := sess.Save(); err != nil && !*quietFlag {
+					fmt.Fprintf(stderr, "octo: warning: could not record that this session is in use here: %v\n", err)
 				}
 			}
 			// Restore history and override model/system from saved session.

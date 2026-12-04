@@ -70,7 +70,8 @@ when the file is compacted.
    - the caller passes `steal=true`;
    - the current owner's lease has expired (or there is no lease); and
    - the current owner is not this process (checked via the in-memory cache).
-5. **Exit / unbind** — TUI unbinds on exit; IM `/unbind` releases the binding;
+5. **Exit / unbind** — TUI unbinds on exit, unless the session was taken over
+   meanwhile; IM `/unbind` releases the binding;
    the Web WebSocket path releases after the turn.
 
 ## Server implementation
@@ -102,20 +103,28 @@ The binding is acquired at:
 saves the binding at once, so other entries see the session as taken before its
 first turn rather than after it.
 
-Every turn holds a lease for as long as it runs (`holdTurnLease`,
-`cmd/octo/turnlease.go`): written at turn start, renewed every minute, cleared
-at turn end. Without it the server could not tell a TUI turn was in flight and
-allowed a forced takeover mid-turn, after which both processes wrote the same
-transcript. The lease is written, renewed and cleared only while the transcript
-on disk still names this entry as the owner, so a takeover that did go through
-keeps its own lease.
+A TUI turn, and a `/compact`, holds a lease from its start until the save that
+follows it (`beginSessionWrite`, `cmd/octo/turnlease.go`): written at the
+start, renewed every minute, cleared once the content is saved. Without it the
+server could not tell a TUI turn was in flight and allowed a forced takeover
+mid-turn, after which both processes wrote the same transcript. Renewal stops
+when the transcript names another owner, and the end of the stretch clears
+only the lease it wrote itself, so a takeover that did go through — or a second
+terminal on the same session — keeps its own.
 
 A lease only covers a running turn. Between turns another entry may take the
-session, and this process never re-reads the transcript, so before each turn —
-and before the save on exit — it checks the file (`checkSessionOwnership`). If
-another entry owns the session, or has written to it and let go again, the
-turn is refused with a notice naming `octo -c <id> --take-over`, and the exit
-neither saves nor unbinds.
+session, and this process never re-reads the transcript, so it checks the file
+(`checkSessionOwnership`) before anything that writes it: a turn, `/compact`,
+`/clear`, `/save`, and the save on exit. The session counts as taken when the
+file names another owner, or when its content markers (`HistoryEpoch`,
+`ContentUpdatedAt`) are ahead of this process's — another entry used it and
+let go again, or a second terminal wrote to it. A refused turn starts nothing
+and prints a notice naming `octo -c <id> --take-over`; a refused exit neither
+saves nor unbinds. Unbound with nothing new is not a takeover: the binding is
+put back and the turn runs.
+
+None of this applies under `--no-save` or to a headless one-shot, which never
+write the session. `/goal` commands append their record without the check.
 
 `cmd/octo/tuirepl.go` binds when starting/resuming a TUI session and unbinds
 (and saves) on exit. Because the CLI/TUI owns the process, it does not reload
@@ -132,7 +141,8 @@ entry and releases `BoundEntry` on `/unbind`.
 
 - **Lease expiry = 2 minutes.** Long enough to cover most turns, short enough
   that a crashed process releases quickly. Very long turns may need to extend
-  the lease; currently the lease is written once per turn.
+  the lease; the server writes its lease once per turn, while the TUI renews its own
+  every minute.
 - **Server cache = 30 seconds.** Avoids re-reading the session file on every
   request, but a process crash clears the cache (the file lease still protects
   cross-process ownership).
@@ -147,6 +157,8 @@ entry and releases `BoundEntry` on `/unbind`.
 
 ## Testing
 
+- `cmd/octo/turnlease_test.go` — the TUI's lease, its ownership check, and the
+  turn / `/clear` / `/compact` paths refusing a taken session.
 - `internal/agent/session_test.go` — binding semantics and lease-based steal
   rejection.
 - `internal/channel/persist_test.go` — IM `/bind` rejection and `/unbind`

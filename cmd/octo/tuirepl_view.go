@@ -970,7 +970,9 @@ func (m *tuiModel) dispatchSlash(text string) (tea.Model, tea.Cmd) {
 		case "/help":
 			printTuiHelp(&b)
 		case "/save":
-			if err := saveSession(&b, cfg.session, m.a); err != nil {
+			if _, err := checkSessionOwnership(cfg.session, agent.EntryTUI); err != nil && !cfg.noSave {
+				fmt.Fprintln(&b, err)
+			} else if err := saveSession(&b, cfg.session, m.a); err != nil {
 				fmt.Fprintf(&b, "save: %v\n", err)
 			}
 		case "/sessions":
@@ -1015,6 +1017,9 @@ func (m *tuiModel) dispatchClear() (tea.Model, tea.Cmd) {
 	if m.turnRunning {
 		m.println(noticeStyle.Render("/clear: wait for the current turn to finish"))
 		return m, nil
+	}
+	if !m.sessionWritable() {
+		return m, m.flushPrints()
 	}
 	m.a.ClearHistory()
 	if !m.cfg.noSave {
