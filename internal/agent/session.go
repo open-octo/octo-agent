@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -766,7 +768,7 @@ func transcriptLock(path string) *sync.RWMutex {
 	return mu.(*sync.RWMutex)
 }
 
-// rewriteAll truncates the file and writes the meta record followed by every
+// rewriteAll replaces the file with the meta record followed by every
 // message. Used for the first save and after a history rewrite (compaction).
 func (s *Session) rewriteAll() error {
 	path, err := s.SavePath()
@@ -794,7 +796,7 @@ func (s *Session) rewriteAll() error {
 			return fmt.Errorf("session: write message: %w", err)
 		}
 	}
-	// A turn lease lives only as an append-only "lease" record; truncating the
+	// A turn lease lives only as an append-only "lease" record; replacing the
 	// file here would erase it (widening the cross-process binding-steal window
 	// mid-turn — e.g. when the first-turn MarkHookStarted forces this rewrite).
 	// Re-emit an active lease after the meta+messages so it survives the rewrite.
@@ -807,26 +809,41 @@ func (s *Session) rewriteAll() error {
 		}
 	}
 
-	// Truncate in place rather than rename a temp file over the transcript:
-	// a rename moves the sessions directory's mtime, which the server's store
-	// watch reads as "a session appeared" (see storeFingerprint).
 	mu := transcriptLock(path)
 	mu.Lock()
 	// The file being replaced may hold settings another *Session appended
 	// since this one read it — a PATCH or a binding change made mid-turn
 	// through a freshly loaded copy. Re-emit them after the content, where
 	// they override the header on load like any appended record.
+	//
+	// The transcript lock keeps this process's other writers out, but not
+	// another process's: one appending between the read here and the rename
+	// would have its record replaced along with the file. So the file's size
+	// is checked again once the new content is staged, and the read is redone
+	// if it moved. That leaves the instant between the check and the rename.
 	var foreign []sessionRecord
-	if old, rerr := os.ReadFile(path); rerr == nil {
-		foreign = s.foreignSettings(old, ownBinding, boundEntry, boundAt, leaseEntry, leaseExpires)
-		for _, rec := range foreign {
-			if err = enc.Encode(rec); err != nil {
-				break
+	ownLen := buf.Len()
+	for attempt := 0; ; attempt++ {
+		buf.Truncate(ownLen)
+		foreign = nil
+		oldSize := int64(-1)
+		if old, rerr := os.ReadFile(path); rerr == nil {
+			oldSize = int64(len(old))
+			foreign = s.foreignSettings(old, ownBinding, boundEntry, boundAt, leaseEntry, leaseExpires)
+			for _, rec := range foreign {
+				if err = enc.Encode(rec); err != nil {
+					break
+				}
 			}
 		}
-	}
-	if err == nil {
-		err = os.WriteFile(path, buf.Bytes(), 0o600)
+		if err != nil {
+			break
+		}
+		var retry bool
+		retry, err = replaceTranscript(path, buf.Bytes(), oldSize, attempt < 2)
+		if !retry {
+			break
+		}
 	}
 	if err == nil {
 		s.tornTail = false
@@ -845,6 +862,69 @@ func (s *Session) rewriteAll() error {
 	s.forceRewrite = false
 	s.rewriteIsContent = false
 	return nil
+}
+
+// transcriptTempSuffix names the file a rewrite is staged in, beside the
+// transcript. It must not end in .jsonl, or a directory scan would list the
+// staging file as a session (see IsTranscriptName).
+const transcriptTempSuffix = ".tmp"
+
+// replaceTranscript swaps a transcript's content for data by staging it in a
+// sibling file and renaming that over the original. Truncating in place left
+// the whole history at stake for as long as the write took — megabytes, for a
+// long session — so a crash in that window, or a full disk, cost the
+// conversation; a reader in another process could meet the file half written.
+// The rename makes the old content the only thing either of them can see until
+// the new one is complete on disk.
+//
+// It reports retry, changing nothing, when mayRetry is set and the transcript
+// is no longer oldSize bytes long: someone appended to it while data was being
+// staged, and data was built without that record.
+//
+// Two cases fall back to writing in place, as every rewrite used to, rather
+// than fail a save that would otherwise have gone through: the staging file
+// cannot be created for want of permission, or the rename is refused, which
+// Windows does while another process holds the transcript open. Any other
+// staging failure — a full disk above all — is returned with the transcript
+// untouched: writing in place then would truncate it and fail the same way.
+func replaceTranscript(path string, data []byte, oldSize int64, mayRetry bool) (retry bool, err error) {
+	tmp := path + transcriptTempSuffix
+	if err := writeFileSync(tmp, data); err != nil {
+		_ = os.Remove(tmp)
+		if !errors.Is(err, fs.ErrPermission) {
+			return false, err
+		}
+		slog.Warn("session: cannot stage a transcript rewrite, writing in place", "err", err)
+		return false, os.WriteFile(path, data, 0o600)
+	}
+	if mayRetry && oldSize >= 0 {
+		if info, serr := os.Stat(path); serr == nil && info.Size() != oldSize {
+			return true, nil
+		}
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		slog.Warn("session: cannot rename a staged transcript rewrite, writing in place", "err", err)
+		return false, os.WriteFile(path, data, 0o600)
+	}
+	return false, nil
+}
+
+// writeFileSync is os.WriteFile plus an fsync, so the rename that follows
+// never publishes a file whose content is still only in the page cache.
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if serr := f.Sync(); err == nil {
+		err = serr
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // foreignSettings returns, for each setting kept as an appended record, the
@@ -1910,6 +1990,7 @@ func DeleteSession(id string) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("session: remove %s: %w", path, err)
 	}
+	_ = os.Remove(path + transcriptTempSuffix) // a rewrite a crash left staged
 	return nil
 }
 

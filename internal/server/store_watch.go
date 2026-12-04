@@ -1,6 +1,7 @@
 package server
 
 import (
+	"hash/fnv"
 	"log/slog"
 	"os"
 	"time"
@@ -27,7 +28,7 @@ import (
 // storeWatchInterval is how often the store is sampled. The delay it costs is
 // how long an open sidebar can lag a change made elsewhere; a few seconds is
 // imperceptible for "a session appeared in another window", and the sampling
-// is two syscalls.
+// is one directory listing and one stat.
 const storeWatchInterval = 5 * time.Second
 
 // storeFingerprint is what the watcher compares between samples.
@@ -36,26 +37,19 @@ const storeWatchInterval = 5 * time.Second
 // CONTENTS change. Every broadcast makes every open tab re-list sessions, which
 // loads every transcript, so a signal that moved on each turn would be a
 // standing cost for the length of every conversation. Writes stay invisible
-// here: Session.Save appends, and its rewrite path truncates the file in place
-// (O_TRUNC) rather than renaming a temp file over it, so neither touches the
-// directory or the file count.
+// here: Session.Save appends, and its rewrite path replaces the transcript
+// under the same name, so neither changes which transcripts exist.
 type storeFingerprint struct {
-	// sessionCount is how many transcripts are on disk, and sessionsModTime is
-	// the mtime of the directory holding them. Both, because each covers the
-	// other's blind spot:
+	// sessionCount is how many transcripts are on disk, and sessionNames is a
+	// hash of their file names. The count alone misses an add and a remove
+	// landing in the same interval; the names catch that.
 	//
-	//   - The count misses an add and a remove landing in the same interval,
-	//     which the directory's mtime catches.
-	//   - The mtime misses two sessions created within one filesystem mtime
-	//     tick, since the first already moved it; the count catches that.
-	//
-	// The mtime also moves for a `<id>.chunks` archive directory appearing
-	// alongside the transcripts (Session.ChunkDir), which is not a new session.
-	// That costs one redundant refetch, the cheap direction to be wrong in: a
-	// spurious announcement is idempotent, a missed one leaves the sidebar a row
-	// short until something else changes.
-	sessionCount    int
-	sessionsModTime time.Time
+	// The directory's mtime is deliberately not used. It moves whenever any
+	// entry in the directory is created, removed or renamed — including the
+	// temp file a transcript rewrite renames into place, which would announce
+	// a new session on every such rewrite.
+	sessionCount int
+	sessionNames uint64
 	// registryModTime and registrySize identify the project registry, the same
 	// pair cachedRegistry invalidates on.
 	registryModTime time.Time
@@ -69,15 +63,17 @@ type storeFingerprint struct {
 func sampleStore() storeFingerprint {
 	var fp storeFingerprint
 	if dir, err := agent.SessionsDir(); err == nil {
-		if info, err := os.Stat(dir); err == nil {
-			fp.sessionsModTime = info.ModTime()
-		}
 		if entries, err := os.ReadDir(dir); err == nil {
+			// ReadDir sorts by name, so the same set always hashes the same.
+			h := fnv.New64a()
 			for _, e := range entries {
 				if !e.IsDir() && agent.IsTranscriptName(e.Name()) {
 					fp.sessionCount++
+					h.Write([]byte(e.Name()))
+					h.Write([]byte{0})
 				}
 			}
+			fp.sessionNames = h.Sum64()
 		}
 	}
 	if path, err := sessionGroupsPath(); err == nil {
@@ -124,7 +120,7 @@ func (s *Server) startStoreWatch() {
 // for a cost that is already bounded by the sampling interval.
 func (s *Server) pollStoreOnce(prev storeFingerprint) storeFingerprint {
 	cur := sampleStore()
-	if cur.sessionCount != prev.sessionCount || !cur.sessionsModTime.Equal(prev.sessionsModTime) {
+	if cur.sessionCount != prev.sessionCount || cur.sessionNames != prev.sessionNames {
 		slog.Debug("store watch: transcripts changed",
 			"count", cur.sessionCount, "was", prev.sessionCount)
 		// session_created is what the frontend already handles by refetching

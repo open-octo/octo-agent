@@ -451,9 +451,8 @@ drain:
 	// but the turn runs on a background goroutine and the assert reads a file
 	// that goroutine just wrote; poll briefly so a loaded CI runner's scheduling
 	// jitter can't flake the read (it succeeds on the first iteration normally).
-	// A load error is "not yet", not fatal: Save rewrites the file in place
-	// (O_TRUNC, not atomic), so a read that lands mid-rewrite parses a torn
-	// transcript — the retry loop below absorbs that window too.
+	// A load error is "not yet", not fatal: the retry loop below absorbs a
+	// read that lands before the transcript is on disk.
 	hasRehydratableImage := func() bool {
 		loaded, err := agent.LoadSession(sess.ID)
 		if err != nil {
@@ -608,8 +607,7 @@ drain:
 	}
 	// Re-load once more for the block check. The note poll above absorbed the
 	// cross-handle visibility lag, but a session Save may still be in flight
-	// (rewrites are in-place O_TRUNC, not atomic), and one read landing
-	// mid-rewrite parses a torn transcript — retry until the file parses.
+	// — retry until the file loads.
 	loaded, err := agent.LoadSession(sess.ID)
 	for deadline := time.Now().Add(2 * time.Second); err != nil && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)

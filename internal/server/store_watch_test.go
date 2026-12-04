@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/open-octo/octo-agent/internal/agent"
 )
 
 // watchConn registers a connection on the hub and returns it, so a test can
@@ -135,21 +137,27 @@ func TestStoreWatch_QuietWhenNothingChanged(t *testing.T) {
 // transcript, so a fingerprint that moved on each turn would be a standing cost
 // for the length of every conversation.
 //
-// It holds because Session.Save appends, and its rewrite path truncates in
-// place (O_TRUNC) rather than renaming a temp file over the old one — a rename
-// WOULD bump the directory's mtime and put this watch in exactly that loop.
+// It holds because Session.Save appends, and its rewrite path replaces the
+// transcript under the same name: the fingerprint is the set of transcript
+// names, not the directory's mtime, which the rewrite's staged temp file and
+// rename do move.
 func TestStoreWatch_TurnWritesDoNotAnnounce(t *testing.T) {
 	srv := groupTestServer(t)
 	conn := watchConn(t, srv)
 	sess := saveSessionWithDir(t, t.TempDir())
+	sess.Messages = []agent.Message{agent.NewUserMessage("q"), {Role: agent.RoleAssistant, Content: "a"}}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
 
 	prev := sampleStore()
 	eventTypes(t, conn)
 
-	// A rewrite of an existing transcript — the shape a turn produces.
+	// An append, then a full rewrite — the two shapes a turn produces.
 	if err := sess.SetTitle("a new title"); err != nil {
 		t.Fatalf("SetTitle: %v", err)
 	}
+	sess.TruncateTo(1)
 	if err := sess.Save(); err != nil {
 		t.Fatalf("save: %v", err)
 	}
@@ -157,6 +165,28 @@ func TestStoreWatch_TurnWritesDoNotAnnounce(t *testing.T) {
 	srv.pollStoreOnce(prev)
 	if got := eventTypes(t, conn); contains(got, "session_created") {
 		t.Errorf("a write to an existing session announced a new one; got %v", got)
+	}
+}
+
+// TestStoreWatch_AnnouncesAddAndRemoveInOneInterval: one session created and
+// another deleted between two samples leaves the count where it was. The names
+// have to catch it, now that the directory's mtime is not consulted.
+func TestStoreWatch_AnnouncesAddAndRemoveInOneInterval(t *testing.T) {
+	srv := groupTestServer(t)
+	conn := watchConn(t, srv)
+	gone := saveSessionWithDir(t, t.TempDir())
+
+	prev := sampleStore()
+	eventTypes(t, conn)
+
+	if err := agent.DeleteSession(gone.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	saveSessionWithDir(t, t.TempDir())
+
+	srv.pollStoreOnce(prev)
+	if got := eventTypes(t, conn); !contains(got, "session_created") {
+		t.Errorf("a session swapped for another went unannounced; got %v", got)
 	}
 }
 

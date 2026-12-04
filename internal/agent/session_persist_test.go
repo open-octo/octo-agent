@@ -3,7 +3,10 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1281,5 +1284,182 @@ func TestRewrite_OwnChangesBeatOlderRecords(t *testing.T) {
 	if got.Title != "mine" || got.BoundEntry != EntryCLI || got.LastContextTokens != 0 {
 		t.Fatalf("title %q, bound %q, context tokens %d; want mine, %s, 0",
 			got.Title, got.BoundEntry, got.LastContextTokens, EntryCLI)
+	}
+}
+
+// TestRewrite_NeverExposesAPartialTranscript: a rewrite must take the file
+// from its old content to its new content with nothing in between. Truncating
+// in place left a window, as long as the write, in which a crash kept only
+// part of the history and a reader in another process — which no in-process
+// lock covers, hence the bare ReadFile here — saw a transcript cut short.
+func TestRewrite_NeverExposesAPartialTranscript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The reader below holds the transcript open, and Windows refuses to
+		// rename over an open file; replaceTranscript then writes in place,
+		// which is exactly the exposure this test rules out elsewhere.
+		t.Skip("rename over an open file is refused on Windows")
+	}
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	big := strings.Repeat("x", 64*1024)
+	const full = 40
+	for i := 0; i < full; i++ {
+		sess.Messages = append(sess.Messages, NewUserMessage(big))
+	}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+
+	stop := make(chan struct{})
+	bad := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			if n := bytes.Count(raw, []byte(`{"type":"message"`)); n != full && n != full-1 {
+				select {
+				case bad <- fmt.Sprintf("read a transcript of %d messages (%d bytes)", n, len(raw)):
+				default:
+				}
+				return
+			}
+		}
+	}()
+
+	all := sess.Messages
+	for i := 0; i < 60; i++ {
+		// Alternate between the two lengths; each shrink and each forced
+		// rewrite replaces the whole file.
+		sess.Messages = all[:full-i%2]
+		sess.forceRewrite = true
+		if err := sess.Save(); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+	close(stop)
+	<-done
+	select {
+	case msg := <-bad:
+		t.Fatal(msg)
+	default:
+	}
+
+	if _, err := os.Stat(path + transcriptTempSuffix); !os.IsNotExist(err) {
+		t.Fatalf("staging file left behind: %v", err)
+	}
+}
+
+// TestStagedRewriteLeftover: a staging file a crash left behind is not a
+// session, and goes when its session is deleted.
+func TestStagedRewriteLeftover(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+	leftover := path + transcriptTempSuffix
+	if err := os.WriteFile(leftover, []byte(`{"type":"meta"`), 0o600); err != nil {
+		t.Fatalf("write leftover: %v", err)
+	}
+
+	list, err := ListSessions(0)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListSessions = %d sessions, err %v; want 1", len(list), err)
+	}
+	if err := DeleteSession(sess.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("staging file survived its session's deletion: %v", err)
+	}
+}
+
+// TestRewrite_StagingFailureKeepsTheTranscript: when the new content cannot be
+// staged — a full disk, in practice — the save must fail with the transcript as
+// it was. Falling back to an in-place write there truncated the file and then
+// failed for the same reason, which is the loss staging exists to prevent.
+func TestRewrite_StagingFailureKeepsTheTranscript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Opening a directory for writing is "access denied" there, which is
+		// the one staging failure that does fall back.
+		t.Skip("cannot provoke a non-permission staging failure on Windows")
+	}
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage("one"), NewAssistantMessage("two")}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+	before, _ := os.ReadFile(path)
+	// A directory where the staging file goes: creating it fails, and not for
+	// want of permission.
+	if err := os.Mkdir(path+transcriptTempSuffix, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	sess.TruncateTo(1)
+	if err := sess.Save(); err == nil {
+		t.Fatal("save succeeded with nowhere to stage the rewrite")
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("transcript changed by a rewrite that failed: %d bytes, was %d", len(after), len(before))
+	}
+}
+
+// TestRewrite_FallsBackWhenStagingIsNotPermitted: a sessions directory this
+// process may not create files in still holds transcripts it may write. The
+// rewrite goes in place, as it always used to, instead of failing the save.
+func TestRewrite_FallsBackWhenStagingIsNotPermitted(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory mode that denies creating files")
+	}
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sess := NewSession("m", "")
+	sess.Messages = []Message{NewUserMessage("one"), NewAssistantMessage("two")}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	path, _ := sess.SavePath()
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	sess.TruncateTo(1)
+	if err := sess.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(got.Messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(got.Messages))
 	}
 }
