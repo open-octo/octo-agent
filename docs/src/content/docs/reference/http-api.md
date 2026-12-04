@@ -23,7 +23,7 @@ called out in the release notes — there's no versioned `/api/v1` yet.
 
 | Route | Purpose |
 |---|---|
-| `GET/POST /api/sessions` | list / create |
+| `GET/POST /api/sessions` | list / create. The list returns every session, newest first; `?limit=N` truncates it. `?recent=N` is the paged form the Web UI uses: every pinned, archived or project session plus the N most recent of the others, with `has_more` when older ones exist and `ids` listing every session's id; `&include=ID` adds one session whatever its age |
 | `GET /api/sessions/{id}` | fetch one, or `/messages`, `/artifacts` |
 | `DELETE`, `PATCH /api/sessions/{id}` | delete, or update (model, reasoning effort, show-reasoning, permission mode, working dir) |
 | `POST /api/sessions/{id}/branch` | branch a session from a message — copies history up to `message_index` (inclusive) into a new session, optionally rewriting that message via `prompt_override` |

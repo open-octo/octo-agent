@@ -503,10 +503,14 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 // client asks for them by raising N. ?include=ID adds one more session
 // whatever its age — the one the client has open.
 //
-// Only the sessions returned are loaded. The order comes from the files'
-// modification times, so the cost of the request follows what it returns and
-// not how many sessions exist. The full id list rides along (ids) for clients
-// that garbage-collect per-session state against it.
+// Only the sessions returned are loaded; the order comes from the files'
+// modification times. What still grows with the number of sessions is one
+// stat per transcript, the id list that rides along (ids) for clients that
+// garbage-collect per-session state against it, and the named set itself,
+// which is not paged: a scheduled task files every run into its project, so
+// a project can hold thousands of sessions and all of them are returned.
+//
+// With ?recent, ?limit is ignored.
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	positive := func(name string) (int, bool) {
@@ -598,7 +602,9 @@ func listRecentSessions(recent int, include string) (sessions []*agent.Session, 
 		}
 	}
 
-	sessions = make([]*agent.Session, 0, recent)
+	// recent comes straight from the query string: it bounds how many are
+	// taken, never how much is allocated.
+	sessions = make([]*agent.Session, 0, min(recent, len(ids)))
 	others := 0
 	for _, id := range ids {
 		isNamed := named[id] || id == include

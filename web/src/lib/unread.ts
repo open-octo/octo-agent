@@ -147,7 +147,10 @@ export function markActiveSessionSeenOnLeave(activeId: () => string | null): () 
  * unread. Pruning keeps the map from growing forever as sessions are deleted.
  * The list is paged, so a session missing from it may only be not loaded:
  * a record is kept for as long as the server still has the session
- * (sessionIds), and dropped when it is in neither.
+ * (sessionIds, as of the last fetch), and dropped when it is in neither. A
+ * session known only by its id is baselined too, at now — there is no
+ * timestamp to go by, and without a baseline a turn that ends in it while it
+ * is not loaded would count as read the moment it is.
  * An empty list is ignored — that's boot, or a failed fetch, not "every
  * session is gone", and pruning on it would wipe every pending dot.
  *
@@ -173,8 +176,15 @@ export function reconcileSeen(list: Session[]) {
       next[s.id] = at
       changed = true
     }
+    const now = Date.now()
     for (const id of get(sessionIds)) {
-      if (!(id in next) && m[id] !== undefined) next[id] = m[id]
+      if (id in next) continue
+      if (m[id] !== undefined) {
+        next[id] = m[id]
+      } else {
+        next[id] = now
+        changed = true
+      }
     }
     for (const id of Object.keys(m)) {
       if (!(id in next)) changed = true

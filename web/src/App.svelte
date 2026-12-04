@@ -9,7 +9,7 @@
   import { checkAuth } from './lib/auth'
   import { get } from 'svelte/store'
   import * as api from './lib/api'
-  import { fetchSessionList } from './lib/sessionList'
+  import { fetchSessionList, existingSessionIds } from './lib/sessionList'
   import { installExternalLinkInterceptor } from './lib/externalLinks'
   import { installLaStorageBridge } from './lib/laStorage'
   import { loadLanding, loadLightApps, onStartScreen } from './lib/stores'
@@ -216,7 +216,7 @@
     // for exactly that reason — see the comment there.
     // The list is paged: a session absent from it may only be not loaded, so
     // "exists" is the loaded rows plus every id the server reported.
-    const stopPanelGC = sessions.subscribe(list => pruneSessions([...get(sessionIds), ...list.map(s => s.id)]))
+    const stopPanelGC = sessions.subscribe(list => pruneSessions(existingSessionIds(list)))
     const cleanup = () => { cancelled = true; uninstallLinks(); stopHeartbeat(); stopPanelGC(); ws.disconnect() }
     // The onboard-status read is issued alongside the auth probe rather than
     // after it, taking one serial round trip out of every cold start. checkAuth
@@ -393,7 +393,27 @@
         pinnedSessions.set(org.pinned)
         collapsedSessions.set(org.collapsed)
       }).catch(() => { /* non-critical; next mount refetches */ })
+      // Which sessions the list holds depends on the registry: one pinned or
+      // filed in a project elsewhere is always returned, however old. Without
+      // a refetch its id would be in the registry and its row nowhere.
+      refreshSessionsFromServer()
     })
+
+    // Activity in a session that exists but is not loaded: every handler
+    // below updates rows in place, so for such a session nothing would show —
+    // no spinner, no pending-question card, a notification titled with a bare
+    // id. Fetch the list; a session being used is recent, so it comes back.
+    // Only for ids the server reported: an id it never listed (an unsaved
+    // session) would otherwise refetch on every event and never appear.
+    let unloadedRefresh: ReturnType<typeof setTimeout> | undefined
+    const refreshIfUnloaded = (sid: string) => {
+      if (unloadedRefresh || get(sessions).some(s => s.id === sid)) return
+      if (!get(sessionIds).includes(sid)) return
+      unloadedRefresh = setTimeout(() => {
+        unloadedRefresh = undefined
+        refreshSessionsFromServer()
+      }, 300)
+    }
 
     // session_activity is a lightweight global signal (unlike
     // request_user_question/session_update/complete, which only reach tabs
@@ -403,6 +423,7 @@
     ws.on('session_activity', (ev: any) => {
       const sid = ev.session_id
       if (!sid) return
+      refreshIfUnloaded(sid)
       if (ev.kind === 'question_pending' || ev.kind === 'question_resolved') {
         sessions.update(list => list.map(s =>
           s.id === sid ? { ...s, pending_question: ev.kind === 'question_pending' } : s

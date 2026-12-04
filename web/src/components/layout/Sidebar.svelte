@@ -795,12 +795,15 @@
           {#each groupedView.ungrouped as s (s.id)}
             {@render sessionRow(s)}
           {/each}
-          {#if $sessionsHasMore}
-            <button type="button" class="load-more" disabled={loadingMore} onclick={loadMore}>
-              {loadingMore ? $t('common.loading') : $t('sidebar.load_more')}
-            </button>
-          {/if}
         {/if}
+        {/if}
+        <!-- Outside the Recent block, which is not rendered when it has no
+             rows: archive or file every loaded session and the older ones
+             would be left with no way to reach them. -->
+        {#if $sessionsHasMore && (sections.tasks || groupedView.ungrouped.length === 0)}
+          <button type="button" class="load-more" disabled={loadingMore} onclick={loadMore}>
+            {loadingMore ? $t('common.loading') : $t('sidebar.load_more')}
+          </button>
         {/if}
 
       </div>
@@ -1331,6 +1334,7 @@
 }
 .load-more:hover:not(:disabled) { color: var(--text-secondary); }
 .load-more:disabled { cursor: default; }
+.load-more:focus-visible { outline: 2px solid var(--blue-6); outline-offset: -2px; border-radius: 4px; }
 .sec-header:hover { color: var(--text-secondary); }
 /* Same font and color as Pinned's own label (.grp-name.muted) — Tasks,
    Projects and Pinned are three peers at the same level, not three different

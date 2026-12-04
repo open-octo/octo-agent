@@ -19,7 +19,7 @@ description: octo serve 背后的 REST 接口面——和内置 Web UI 用的是
 
 | 路由 | 作用 |
 |---|---|
-| `GET/POST /api/sessions` | 列出 / 创建 |
+| `GET/POST /api/sessions` | 列出 / 创建。列表返回全部会话，新的在前；`?limit=N` 截断。`?recent=N` 是 Web UI 使用的分页形式：返回所有置顶、归档和项目内的会话，加上其余会话中最近的 N 个，还有更旧的会话时 `has_more` 为 true，`ids` 列出全部会话的 id；`&include=ID` 额外带上一个指定会话，不论多旧 |
 | `GET /api/sessions/{id}` | 获取单个，或它的 `/messages`、`/artifacts` |
 | `DELETE`, `PATCH /api/sessions/{id}` | 删除，或更新（model、推理强度、是否显示推理、权限模式、工作目录） |
 | `POST /api/sessions/{id}/branch` | 从某条消息分支——复制历史到 `message_index`（含）创建新会话，可通过 `prompt_override` 改写该消息 |

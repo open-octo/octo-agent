@@ -20,6 +20,12 @@ export const SESSIONS_PAGE = 50
 
 let shown = SESSIONS_PAGE
 
+// Fetches run one at a time, each reading `shown` when it starts. Several
+// things ask for the list — a WebSocket event, "Load more", an opened session
+// — and their answers used to land in whatever order the network chose, so a
+// slow refresh for 50 could replace the 100 that "Load more" had just shown.
+let queue: Promise<unknown> = Promise.resolve()
+
 /**
  * Fetch the list and publish sessionIds and sessionsHasMore. The caller sets
  * `sessions` from the result: the call sites differ in what they do around
@@ -32,7 +38,13 @@ let shown = SESSIONS_PAGE
  * while the request is in flight (the URL hash is applied right after boot
  * starts it), so the answer is checked against it once more.
  */
-export async function fetchSessionList(alsoInclude?: string | null): Promise<api.SessionsResponse> {
+export function fetchSessionList(alsoInclude?: string | null): Promise<api.SessionsResponse> {
+  const run = queue.then(() => fetchNow(alsoInclude))
+  queue = run.catch(() => { /* a failure must not stall the fetches behind it */ })
+  return run
+}
+
+async function fetchNow(alsoInclude?: string | null): Promise<api.SessionsResponse> {
   const wanted = () => get(activeSessionId) || alsoInclude || undefined
   let data = await api.listSessions({ recent: shown, include: wanted() })
   const want = wanted()
@@ -43,6 +55,7 @@ export async function fetchSessionList(alsoInclude?: string | null): Promise<api
   // Before the caller sets `sessions`: its subscribers read these.
   sessionIds.set(data.ids ?? list.map((s: Session) => s.id))
   sessionsHasMore.set(!!data.has_more)
+  searchPool = null
   return data
 }
 
@@ -52,16 +65,51 @@ export async function reloadSessionList(): Promise<void> {
   sessions.set(data.sessions ?? [])
 }
 
-/** Show one more page of the recent list. */
-export async function loadMoreSessions(): Promise<void> {
-  const before = shown
-  shown += SESSIONS_PAGE
-  try {
-    await reloadSessionList()
-  } catch (e) {
-    shown = before
-    throw e
+/**
+ * Show one more page of the recent list. The larger size is kept only if the
+ * fetch for it succeeds, and is set inside the queue so that a refresh already
+ * waiting there does not run with a size its own failure would take back.
+ */
+export function loadMoreSessions(): Promise<void> {
+  const run = queue.then(async () => {
+    const before = shown
+    shown += SESSIONS_PAGE
+    try {
+      const data = await fetchNow()
+      sessions.set(data.sessions ?? [])
+    } catch (e) {
+      shown = before
+      throw e
+    }
+  })
+  queue = run.catch(() => { /* see fetchSessionList */ })
+  return run
+}
+
+/**
+ * Every session id that still exists: the loaded rows plus everything the
+ * server reported. What per-session browser state is garbage-collected
+ * against — a session absent from the loaded rows may only be not loaded.
+ */
+export function existingSessionIds(loaded: Session[]): string[] {
+  return [...get(sessionIds), ...loaded.map(s => s.id)]
+}
+
+// Search has to reach sessions that are not loaded, or paging would hide an
+// old conversation from the one place a user goes looking for it. There is no
+// search endpoint; the unpaged list is fetched when a search needs it and kept
+// until the next list fetch, which is when it may have gone stale.
+let searchPool: Promise<Session[]> | null = null
+
+/** Every session, for searching. The loaded list when nothing is left out. */
+export function allSessionsForSearch(): Promise<Session[]> {
+  if (!get(sessionsHasMore)) return Promise.resolve(get(sessions))
+  if (!searchPool) {
+    const pending = api.listSessions().then(d => d.sessions ?? [])
+    pending.catch(() => { if (searchPool === pending) searchPool = null })
+    searchPool = pending
   }
+  return searchPool
 }
 
 // A session can become the open one without being in the list: a link to an
@@ -74,7 +122,9 @@ activeSessionId.subscribe(id => {
   void reloadSessionList().catch(() => { /* the next refresh retries */ })
 })
 
-/** Test seam: back to the first page. */
+/** Test seam: back to the first page, nothing queued or cached. */
 export function resetSessionListPaging(): void {
   shown = SESSIONS_PAGE
+  queue = Promise.resolve()
+  searchPool = null
 }

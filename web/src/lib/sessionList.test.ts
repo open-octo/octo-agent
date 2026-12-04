@@ -5,7 +5,7 @@ const listSessions = vi.fn()
 vi.mock('./api', () => ({ listSessions: (...args: any[]) => listSessions(...args) }))
 
 import { sessions, sessionIds, sessionsHasMore, activeSessionId } from './stores'
-import { fetchSessionList, reloadSessionList, loadMoreSessions, resetSessionListPaging, SESSIONS_PAGE } from './sessionList'
+import { fetchSessionList, reloadSessionList, loadMoreSessions, existingSessionIds, allSessionsForSearch, resetSessionListPaging, SESSIONS_PAGE } from './sessionList'
 
 const sess = (id: string) => ({ id, name: id, title: id } as any)
 const answer = (loaded: string[], all: string[] = loaded, hasMore = false) =>
@@ -125,5 +125,98 @@ describe('opening a session that is not loaded', () => {
     activeSessionId.set('unknown')
     await settle()
     expect(listSessions).not.toHaveBeenCalled()
+  })
+})
+
+// Several things ask for the list at once: a WebSocket event, "Load more", an
+// opened session. Answers must apply in the order they were asked for.
+describe('overlapping fetches', () => {
+  it('does not let a slow refresh undo a "Load more" asked for after it', async () => {
+    let finishRefresh!: (v: any) => void
+    listSessions.mockImplementationOnce(() => new Promise(r => { finishRefresh = r }))
+    listSessions.mockResolvedValueOnce(answer(['a', 'b', 'c'], ['a', 'b', 'c']))
+
+    const refresh = reloadSessionList()
+    const more = loadMoreSessions()
+    await settle()
+    // The second request waits for the first rather than racing it.
+    expect(listSessions).toHaveBeenCalledTimes(1)
+
+    finishRefresh(answer(['a'], ['a', 'b', 'c'], true))
+    await Promise.all([refresh, more])
+
+    expect(listSessions).toHaveBeenLastCalledWith({ recent: 2 * SESSIONS_PAGE, include: undefined })
+    expect(get(sessions).map(s => s.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('keeps going after a fetch that failed', async () => {
+    listSessions.mockRejectedValueOnce(new Error('offline'))
+    listSessions.mockResolvedValueOnce(answer(['a']))
+
+    const failed = reloadSessionList()
+    const next = reloadSessionList()
+    await expect(failed).rejects.toThrow('offline')
+    await next
+
+    expect(get(sessions).map(s => s.id)).toEqual(['a'])
+  })
+
+  // A refresh queued behind a "Load more" that fails must not run at the
+  // larger size the failure takes back.
+  it('does not leak the size of a failed "Load more" into the refresh behind it', async () => {
+    listSessions.mockRejectedValueOnce(new Error('offline'))
+    listSessions.mockResolvedValueOnce(answer(['a']))
+
+    const more = loadMoreSessions()
+    const refresh = reloadSessionList()
+    await expect(more).rejects.toThrow('offline')
+    await refresh
+
+    expect(listSessions).toHaveBeenLastCalledWith({ recent: SESSIONS_PAGE, include: undefined })
+  })
+})
+
+describe('existingSessionIds', () => {
+  it('is the loaded rows plus everything the server reported', () => {
+    sessionIds.set(['a', 'older'])
+    expect(new Set(existingSessionIds([sess('a'), sess('just-created')]))).toEqual(new Set(['a', 'older', 'just-created']))
+  })
+})
+
+describe('allSessionsForSearch', () => {
+  it('is the loaded list when nothing is left out', async () => {
+    sessions.set([sess('a')])
+    expect((await allSessionsForSearch()).map(s => s.id)).toEqual(['a'])
+    expect(listSessions).not.toHaveBeenCalled()
+  })
+
+  it('fetches every session once, unpaged, when some are not loaded', async () => {
+    sessions.set([sess('a')])
+    sessionsHasMore.set(true)
+    listSessions.mockResolvedValue({ sessions: [sess('a'), sess('older')], has_more: false, cron_count: 0 })
+
+    expect((await allSessionsForSearch()).map(s => s.id)).toEqual(['a', 'older'])
+    await allSessionsForSearch()
+
+    expect(listSessions).toHaveBeenCalledTimes(1)
+    expect(listSessions).toHaveBeenCalledWith()
+  })
+
+  it('fetches again after the list itself was refreshed', async () => {
+    sessionsHasMore.set(true)
+    listSessions.mockResolvedValue(answer(['a'], ['a', 'older'], true))
+    await allSessionsForSearch()
+    await reloadSessionList()
+    await allSessionsForSearch()
+    expect(listSessions).toHaveBeenCalledTimes(3)
+  })
+
+  it('tries again after a failure', async () => {
+    sessionsHasMore.set(true)
+    listSessions.mockRejectedValueOnce(new Error('offline'))
+    await expect(allSessionsForSearch()).rejects.toThrow('offline')
+    await settle()
+    listSessions.mockResolvedValueOnce({ sessions: [sess('a')], has_more: false, cron_count: 0 })
+    expect((await allSessionsForSearch()).map(s => s.id)).toEqual(['a'])
   })
 })
