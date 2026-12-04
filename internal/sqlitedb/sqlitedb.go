@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	sqlite "modernc.org/sqlite"
@@ -143,6 +144,14 @@ func Exec(ctx context.Context, name string, mode Mode, query string, params []an
 		defer cancel()
 	}
 
+	if mode != ReadOnly {
+		release, err := acquireWriter(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		defer release() // registered first, so it runs after the connection is closed
+	}
+
 	// Opened per call rather than pooled: calls are rare next to the cost of
 	// an open, and nothing is left holding the file — Windows cannot delete
 	// or replace a file that is still open.
@@ -183,6 +192,36 @@ func Exec(ctx context.Context, name string, mode Mode, query string, params []an
 		}
 	}
 	return res, nil
+}
+
+// writers holds one slot per database file: within this process, connections
+// that may write to a file take turns.
+//
+// SQLite already allows one writer at a time, and busy_timeout makes the
+// others wait. But that wait is a poll with a growing sleep, not a queue: a
+// writer asleep for 100ms loses the lock to whichever connection asked a
+// moment earlier, every time. With several writers in one process — the serve
+// process answering a few pages at once — and each call opening its own
+// connection, whose close checkpoints the WAL, one of them could go the whole
+// five seconds without winning and fail with "database is busy" while the
+// others made steady progress. Taking turns here is first come, first served,
+// and bounded by the call's own timeout instead.
+//
+// Another process's writers are still met through busy_timeout, and readers
+// are not queued at all: in WAL they do not wait for a writer.
+var writers sync.Map // path -> chan struct{}, capacity 1
+
+// acquireWriter waits for path's writer slot and returns the function that
+// gives it back. It gives up with ErrTimeout when ctx ends first.
+func acquireWriter(ctx context.Context, path string) (release func(), err error) {
+	v, _ := writers.LoadOrStore(path, make(chan struct{}, 1))
+	slot := v.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-ctx.Done():
+		return nil, mapErr(ctx, ctx.Err())
+	}
 }
 
 func dsn(path string, mode Mode) string {

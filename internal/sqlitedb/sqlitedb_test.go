@@ -299,8 +299,12 @@ func TestExec_UnsupportedParam(t *testing.T) {
 	}
 }
 
-// Two writers on one file stand in for the serve process and a CLI process:
-// WAL plus busy_timeout makes the second wait instead of failing.
+// Several writers on one file, each call opening its own connection, as the
+// serve process does when it answers a few pages at once. Every write must
+// land. They take turns through the writer slot; left to SQLite's busy_timeout
+// alone, which polls rather than queues, one of them could starve for the full
+// five seconds on a slow disk and fail with "database is busy" — which is how
+// this test failed on Windows CI.
 func TestExec_ConcurrentWriters(t *testing.T) {
 	scratchHome(t)
 	mustExec(t, "log", Create, "CREATE TABLE e(n INTEGER)")
@@ -327,5 +331,38 @@ func TestExec_ConcurrentWriters(t *testing.T) {
 	}
 	if res := mustExec(t, "log", ReadOnly, "SELECT count(*) FROM e"); res.Rows[0][0] != int64(100) {
 		t.Errorf("count = %v, want 100", res.Rows[0][0])
+	}
+}
+
+// TestExec_WritersTakeTurns pins the queue itself: a writer waits for the
+// file's slot, gives up with ErrTimeout when its own time runs out rather than
+// hanging, and a reader does not wait at all.
+func TestExec_WritersTakeTurns(t *testing.T) {
+	scratchHome(t)
+	mustExec(t, "q", Create, "CREATE TABLE e(n INTEGER)")
+	path, err := Path("q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireWriter(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	brief := testLimits
+	brief.Timeout = 100 * time.Millisecond
+	if _, err := Exec(context.Background(), "q", ReadWrite, "INSERT INTO e VALUES (1)", nil, brief); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("a writer behind a held slot: err = %v, want ErrTimeout", err)
+	}
+	if _, err := Exec(context.Background(), "q", ReadOnly, "SELECT count(*) FROM e", nil, brief); err != nil {
+		t.Fatalf("a reader waited on the writer slot: %v", err)
+	}
+
+	release()
+	if _, err := Exec(context.Background(), "q", ReadWrite, "INSERT INTO e VALUES (2)", nil, brief); err != nil {
+		t.Fatalf("a writer once the slot is free: %v", err)
+	}
+	if res := mustExec(t, "q", ReadOnly, "SELECT count(*) FROM e"); res.Rows[0][0] != int64(1) {
+		t.Errorf("rows = %v, want 1: the write that timed out must not have landed", res.Rows[0][0])
 	}
 }
