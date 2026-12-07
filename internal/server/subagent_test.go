@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/open-octo/octo-agent/internal/agent"
 	"github.com/open-octo/octo-agent/internal/config"
@@ -281,12 +282,31 @@ func TestServerBackgroundsSubAgent(t *testing.T) {
 		turnLocks: map[string]*sync.Mutex{},
 	}
 	srv.enableSubAgentTools()
+	sess := agent.NewSession("stub-model", "")
 	t.Cleanup(func() {
+		// The child outlives the turn under test: when this function returns
+		// it is still running, and its exit hook and "done" event still write
+		// under $HOME/.octo. Left alone, those writes race the TempDir cleanup
+		// registered above, which then fails with "directory not empty" — and
+		// a child still alive when the next test repoints HOME writes into
+		// that test's directory instead. Registered after the TempDir
+		// cleanup, this runs first.
+		//
+		// The turn runs on the session's own manager, not the default one.
+		if mgr := tools.SessionSubAgentManager(sess.ID, nil); mgr != nil {
+			deadline := time.Now().Add(15 * time.Second)
+			for mgr.ActiveAsync() > 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if n := mgr.ActiveAsync(); n > 0 {
+				t.Errorf("%d background sub-agent(s) still running at cleanup", n)
+			}
+		}
+		tools.CloseSessionSubAgentManager(sess.ID)
 		tools.SetDefaultSubAgentManager(nil)
 		tools.SetTaskStore(nil)
 	})
 
-	sess := agent.NewSession("stub-model", "")
 	reply, err := srv.runTurn(context.Background(), sess, ask)
 	if err != nil {
 		t.Fatalf("runTurn: %v", err)
