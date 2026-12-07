@@ -140,16 +140,22 @@ func TestChannelPermissionAsk_ContextCancelDenies(t *testing.T) {
 	}
 }
 
+// waitFor polls cond until it holds. The deadline is how long a test may take
+// to FAIL, not how long it takes to pass — a met condition returns at once —
+// so it is set by the slowest machine that runs the suite: two seconds was
+// not enough for a whole channel turn on a Windows CI runner, where the
+// session's file operations alone can take that long.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	const limit = 20 * time.Second
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("condition not met within 2s")
+	t.Fatalf("condition not met within %s", limit)
 }
 
 // askQ builds one question with the given labels.

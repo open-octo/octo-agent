@@ -27,6 +27,43 @@ func drainConn(t *testing.T, conn *wsConn) []map[string]any {
 	return out
 }
 
+// readUntil reads events off the connection up to and including the first one
+// last accepts, and returns them all.
+//
+// The hub delivers broadcasts from its own goroutine, so a test cannot read
+// right after emitting. Waiting for a number of events and then draining is
+// not enough either: handleEvent broadcasts more than the events a test has in
+// mind (progress updates ride along with a tool start), so the count is
+// reached with the last ones still on their way, and a drain that stops at
+// the first empty moment returns without them.
+func readUntil(t *testing.T, conn *wsConn, last func(map[string]any) bool) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case b := <-conn.send:
+			var ev map[string]any
+			if err := json.Unmarshal(b, &ev); err != nil {
+				t.Fatalf("unmarshal event: %v", err)
+			}
+			out = append(out, ev)
+			if last(ev) {
+				return out
+			}
+		case <-deadline:
+			t.Fatalf("the awaited event never arrived; got %d events: %v", len(out), out)
+			return nil
+		}
+	}
+}
+
+// toolResultFor matches the tool_result that closes the given tool call: the
+// last event handleEvent broadcasts for it.
+func toolResultFor(toolID string) func(map[string]any) bool {
+	return func(ev map[string]any) bool { return ev["type"] == "tool_result" && ev["tool_id"] == toolID }
+}
+
 // seedLiveTurn installs a live state as doAgentTurn does at turn start.
 func seedLiveTurn(srv *Server, sid string) {
 	srv.liveStateMu.Lock()
@@ -417,12 +454,8 @@ func TestHandleEvent_ToolProgress_BroadcastsToolStdout(t *testing.T) {
 	// Forces the flush of "building"/"ok", still buffered at this point.
 	sw.handleEvent(agent.AgentEvent{Kind: agent.EventToolDone, ToolID: "t1", Output: "done"})
 
-	// hub.broadcast is delivered by the hub's async dispatch goroutine, not
-	// inline in handleEvent — wait for it instead of draining immediately.
-	waitFor(t, func() bool { return len(conn.send) >= 4 }) // tool_call + 2 tool_stdout + tool_result (+ more)
-
 	var stdoutEvents []map[string]any
-	for _, ev := range drainConn(t, conn) {
+	for _, ev := range readUntil(t, conn, toolResultFor("t1")) {
 		if ev["type"] == "tool_stdout" {
 			stdoutEvents = append(stdoutEvents, ev)
 		}
@@ -469,10 +502,8 @@ func TestHandleEvent_ToolProgress_FlushesOnToolIDChange(t *testing.T) {
 	sw.handleEvent(agent.AgentEvent{Kind: agent.EventToolProgress, ToolID: "t2", Chunk: "second"})
 	sw.handleEvent(agent.AgentEvent{Kind: agent.EventToolDone, ToolID: "t2", Output: "done"})
 
-	waitFor(t, func() bool { return len(conn.send) >= 6 })
-
 	var stdoutEvents []map[string]any
-	for _, ev := range drainConn(t, conn) {
+	for _, ev := range readUntil(t, conn, toolResultFor("t2")) {
 		if ev["type"] == "tool_stdout" {
 			stdoutEvents = append(stdoutEvents, ev)
 		}
