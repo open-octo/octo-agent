@@ -349,17 +349,21 @@ func TestExec_WritersTakeTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A short limit only for the call that is meant to run out of time. The
+	// calls meant to succeed keep the ordinary one: a single open-write-close
+	// can take longer than 100ms on a slow disk (it did on Windows CI).
 	brief := testLimits
 	brief.Timeout = 100 * time.Millisecond
 	if _, err := Exec(context.Background(), "q", ReadWrite, "INSERT INTO e VALUES (1)", nil, brief); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("a writer behind a held slot: err = %v, want ErrTimeout", err)
 	}
-	if _, err := Exec(context.Background(), "q", ReadOnly, "SELECT count(*) FROM e", nil, brief); err != nil {
+	// With the slot still held: a reader that queued for it would time out.
+	if _, err := Exec(context.Background(), "q", ReadOnly, "SELECT count(*) FROM e", nil, testLimits); err != nil {
 		t.Fatalf("a reader waited on the writer slot: %v", err)
 	}
 
 	release()
-	if _, err := Exec(context.Background(), "q", ReadWrite, "INSERT INTO e VALUES (2)", nil, brief); err != nil {
+	if _, err := Exec(context.Background(), "q", ReadWrite, "INSERT INTO e VALUES (2)", nil, testLimits); err != nil {
 		t.Fatalf("a writer once the slot is free: %v", err)
 	}
 	if res := mustExec(t, "q", ReadOnly, "SELECT count(*) FROM e"); res.Rows[0][0] != int64(1) {
