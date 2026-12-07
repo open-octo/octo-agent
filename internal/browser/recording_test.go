@@ -1198,6 +1198,11 @@ func TestReplayHealFailureIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new page: %v", err)
 	}
+	// The replay must fail against the loaded page, not against the blank
+	// document a slow first load leaves in its place.
+	if err := page.WaitFor(ctx, "p", testWaitTimeout); err != nil {
+		t.Fatalf("fixture never loaded: %v", err)
+	}
 
 	recording := &Recording{Name: "x", Steps: []Step{{Action: "click", Selector: "#gone"}}}
 	heal := func(_ context.Context, _ *Page, _ *Step, _ error) error {
@@ -1645,6 +1650,10 @@ func TestReplayExtractEscapesParams(t *testing.T) {
 	page, err := b.NewPage(ctx, srv.URL)
 	if err != nil {
 		t.Fatalf("new page: %v", err)
+	}
+	// Evaluate against the loaded page, not one still navigating.
+	if err := page.WaitFor(ctx, "title", testWaitTimeout); err != nil {
+		t.Fatalf("fixture never loaded: %v", err)
 	}
 	recording := &Recording{
 		Name:    "x",
@@ -2225,6 +2234,13 @@ func TestReplayAnchorsSurviveClassDrift(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new page: %v", err)
 	}
+	// NewPage returns before the page has loaded, and a first load on a
+	// starved runner can outlast the replay's own step timeout: the resolver
+	// then polls the blank initial document until it gives up (readyState
+	// "complete", zero candidates). Wait for the fixture, as the tests above do.
+	if err := page.WaitFor(ctx, "button", testWaitTimeout); err != nil {
+		t.Fatalf("fixture never loaded: %v", err)
+	}
 	rec := Recording{Name: "drift", Steps: []Step{{
 		Action:   "click",
 		Selector: "button.css-a1b2c3", // record-time hash — matches nothing now
@@ -2264,6 +2280,11 @@ func TestReplayAnchorsRefuseWrongElement(t *testing.T) {
 	page, err := b.NewPage(ctx, srv.URL)
 	if err != nil {
 		t.Fatalf("new page: %v", err)
+	}
+	// Without the page loaded this test passes for the wrong reason: a blank
+	// document has nothing to match either.
+	if err := page.WaitFor(ctx, "button.btn-main", testWaitTimeout); err != nil {
+		t.Fatalf("fixture never loaded: %v", err)
 	}
 	rec := Recording{Name: "wrong", Steps: []Step{{
 		Action:   "click",
