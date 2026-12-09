@@ -11,7 +11,7 @@
     "wire-native": "node scripts/wire-native.mjs"
   },
   "dependencies": {
-    "@capacitor/core": "^8.5.1",
+    "@capacitor/core": "^9.1.0",
     "jsqr": "^1.4.0"
   },
   "devDependencies": {
