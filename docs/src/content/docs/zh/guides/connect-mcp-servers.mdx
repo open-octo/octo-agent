@@ -52,6 +52,40 @@ MCP 服务能给 octo 添加额外的工具——数据库、工单系统、内�
 用 TUI 里的 `/mcp` 查看已连接的服务，或者用 `octo mcp --help` 看完整配置参考。启动失败或握手超时
 （10 秒）的服务会被记录日志并跳过——会话会继续跟其余成功连接的服务一起运行。
 
+## 示例：Floo
+
+[Floo](https://getfloo.com/docs/guides/mcp) 通过一个远程 MCP 服务为 agent 运行生产级 Web 应用，包括托管、
+Postgres、身份验证、定时任务和文件存储。像上面的 Linear 一样，把它作为带 OAuth 的 Streamable
+HTTP 条目添加：
+
+```json
+{
+  "mcpServers": {
+    "floo": {
+      "url": "https://api.getfloo.com/mcp",
+      "auth": "oauth"
+    }
+  }
+}
+```
+
+想用 API 密钥也可以：去掉 `"auth"`，把你的 Floo API 密钥（Floo 设置里的 `FLOO_KEY` 值）作为静态
+header 发送：
+
+```json
+{
+  "mcpServers": {
+    "floo": {
+      "url": "https://api.getfloo.com/mcp",
+      "headers": { "Authorization": "Bearer <your-floo-api-key>" }
+    }
+  }
+}
+```
+
+连接后，octo 可以通过 `mcp__floo__list_apps`、`mcp__floo__plan_deploy` 等工具列出和创建 Floo
+应用、部署应用、读取日志并设置环境变量。
+
 ## Tool Search
 
 当 MCP 服务暴露大量工具时，每一轮都上传全部工具 schema 会浪费上下文、拖累准确率。Tool Search
