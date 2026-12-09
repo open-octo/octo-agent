@@ -17,7 +17,7 @@
   "devDependencies": {
     "@capacitor/android": "^8.5.3",
     "@capacitor/cli": "^8.5.1",
-    "@capacitor/ios": "^8.5.3",
+    "@capacitor/ios": "^9.1.0",
     "esbuild": "^0.28.2",
     "typescript": "^6.0.3",
     "vitest": "^5.0.3"
