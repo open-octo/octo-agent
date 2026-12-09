@@ -23,6 +23,7 @@ func doctorHome(t *testing.T) string {
 	t.Setenv("BRAVE_SEARCH_API_KEY", "")
 	t.Setenv("TAVILY_API_KEY", "")
 	t.Setenv("SERPER_API_KEY", "")
+	t.Setenv("KEENABLE_API_KEY", "")
 	return home
 }
 
