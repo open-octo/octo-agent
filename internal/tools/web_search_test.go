@@ -174,12 +174,21 @@ func TestWebSearch_KeenableWhenOnlyKeenableSet(t *testing.T) {
 			t.Errorf("Keenable key header wrong: %q", r.Header.Get("X-API-Key"))
 		}
 		body, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(body), `"query":"x"`) || !strings.Contains(string(body), `"max_results":5`) {
-			t.Errorf("Keenable body wrong: %s", body)
+		var req struct {
+			Query            string `json:"query"`
+			MaxResults       int    `json:"max_results"`
+			SnippetMaxLength int    `json:"snippet_max_length"`
+			DisableCards     bool   `json:"disable_cards"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Errorf("Keenable body is not valid JSON: %v", err)
+		}
+		if req.Query != "x" || req.MaxResults != 5 || req.SnippetMaxLength != keenableSnippetMaxRunes || !req.DisableCards {
+			t.Errorf("Keenable request wrong: %+v", req)
 		}
 		_, _ = w.Write([]byte(`{"query":"x","mode":"pro","results":[` +
-			`{"title":"K1","url":"https://k1","description":"desc","snippet":"long page text"},` +
-			`{"title":"K2","url":"https://k2","description":"","snippet":"page text"},` +
+			`{"title":"K1","url":"https://k1","description":"","snippet":"first page text"},` +
+			`{"title":"K2","url":"https://k2","description":"","snippet":"second page text"},` +
 			`{"title":"no url","url":""}]}`))
 	}))
 	defer srv.Close()
@@ -191,7 +200,7 @@ func TestWebSearch_KeenableWhenOnlyKeenableSet(t *testing.T) {
 	if resp.Provider != "keenable" || len(resp.Results) != 2 {
 		t.Fatalf("unexpected: %+v", resp)
 	}
-	if resp.Results[0].Snippet != "desc" || resp.Results[1].Snippet != "page text" {
+	if resp.Results[0].Snippet != "first page text" || resp.Results[1].Snippet != "second page text" {
 		t.Errorf("snippet mapping wrong: %+v", resp.Results)
 	}
 }

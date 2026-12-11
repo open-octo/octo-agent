@@ -43,7 +43,7 @@ var (
 	bingEndpoint          = "https://cn.bing.com/search"
 )
 
-// WebSearchResult is a single normalised search hit. All six backends
+// WebSearchResult is a single normalised search hit. All seven backends
 // flatten their wire-format response into this shape so the LLM sees the
 // same contract regardless of which backend produced the result.
 type WebSearchResult struct {
@@ -465,9 +465,16 @@ func searchSerper(ctx context.Context, query string, max int) ([]WebSearchResult
 // searchKeenable: https://api.keenable.ai/v1/search
 // Keyed only (X-API-Key). It sits last among the keyed backends, so it is
 // used only when KEENABLE_API_KEY is the sole search key set, or when the
-// backends ahead of it fail or return nothing.
+// backends ahead of it fail or return nothing. Generated cards are disabled
+// because their URLs expire after one day, while search results can be retained
+// as citations.
 func searchKeenable(ctx context.Context, query string, max int) ([]WebSearchResult, error) {
-	body, _ := json.Marshal(map[string]any{"query": query, "max_results": max})
+	body, _ := json.Marshal(map[string]any{
+		"query":              query,
+		"max_results":        max,
+		"snippet_max_length": keenableSnippetMaxRunes,
+		"disable_cards":      true,
+	})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, keenableEndpoint, bytes.NewReader(body))
 	req.Header.Set("X-API-Key", os.Getenv("KEENABLE_API_KEY"))
 	req.Header.Set("Content-Type", "application/json")
@@ -483,10 +490,9 @@ func searchKeenable(ctx context.Context, query string, max int) ([]WebSearchResu
 	}
 	var data struct {
 		Results []struct {
-			Title       string `json:"title"`
-			URL         string `json:"url"`
-			Snippet     string `json:"snippet"`
-			Description string `json:"description"`
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Snippet string `json:"snippet"`
 		} `json:"results"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
@@ -497,18 +503,15 @@ func searchKeenable(ctx context.Context, query string, max int) ([]WebSearchResu
 		if r.URL == "" {
 			continue
 		}
-		snippet := r.Description
-		if snippet == "" {
-			snippet = r.Snippet
-		}
-		out = append(out, WebSearchResult{Title: r.Title, URL: r.URL, Snippet: truncateRunes(snippet, keenableSnippetMaxRunes)})
+		out = append(out, WebSearchResult{Title: r.Title, URL: r.URL, Snippet: truncateRunes(r.Snippet, keenableSnippetMaxRunes)})
 	}
 	return out, nil
 }
 
-// keenableSnippetMaxRunes caps each Keenable snippet. Its `snippet` field can
-// carry a long Markdown excerpt of the page; like the DeepSeek summary cap,
-// this keeps a 20-result search from flooding the conversation.
+// keenableSnippetMaxRunes caps each Keenable snippet both in the API request
+// and locally before handing it to the LLM. Without the upstream cap, snippets
+// can run to several thousand characters each and inflate the response even
+// though the local guard keeps them from flooding the conversation.
 const keenableSnippetMaxRunes = 300
 
 // ───────────────────── zero-key HTML backends ─────────────────────
