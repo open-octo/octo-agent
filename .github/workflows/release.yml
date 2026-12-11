@@ -349,7 +349,8 @@ jobs:
       # The app bundles the web UI (gitignored) — build it from source first.
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          # @capacitor/cli 9 requires Node >=24.
+          node-version: '24'
           cache: npm
           cache-dependency-path: |
             web/package-lock.json
