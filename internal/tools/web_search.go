@@ -38,11 +38,12 @@ var (
 	braveEndpoint         = "https://api.search.brave.com/res/v1/web/search"
 	tavilyEndpoint        = "https://api.tavily.com/search"
 	serperEndpoint        = "https://google.serper.dev/search"
+	keenableEndpoint      = "https://api.keenable.ai/v1/search"
 	ddgEndpoint           = "https://html.duckduckgo.com/html/"
 	bingEndpoint          = "https://cn.bing.com/search"
 )
 
-// WebSearchResult is a single normalised search hit. All six backends
+// WebSearchResult is a single normalised search hit. All seven backends
 // flatten their wire-format response into this shape so the LLM sees the
 // same contract regardless of which backend produced the result.
 type WebSearchResult struct {
@@ -81,6 +82,7 @@ var keyedSearchBackends = []struct {
 	{"brave", "BRAVE_SEARCH_API_KEY", searchBrave},
 	{"tavily", "TAVILY_API_KEY", searchTavily},
 	{"serper", "SERPER_API_KEY", searchSerper},
+	{"keenable", "KEENABLE_API_KEY", searchKeenable},
 }
 
 // scrapedSearchBackends lists the zero-key HTML-scrape fallbacks in priority
@@ -144,8 +146,9 @@ func WebSearchKeyEnvVar(backend string) string {
 //  2. Brave Search API    (env BRAVE_SEARCH_API_KEY)
 //  3. Tavily API          (env TAVILY_API_KEY)
 //  4. Serper.dev          (env SERPER_API_KEY)
-//  5. DuckDuckGo HTML     (zero key, default)
-//  6. Bing HTML           (zero key, fallback when DDG returns nothing)
+//  5. Keenable API        (env KEENABLE_API_KEY)
+//  6. DuckDuckGo HTML     (zero key, default)
+//  7. Bing HTML           (zero key, fallback when DDG returns nothing)
 //
 // The tool never panics — every backend failure becomes an Error field in
 // the returned response, and the next backend is tried.
@@ -156,7 +159,8 @@ func (WebSearchTool) Definition() agent.ToolDefinition {
 		Name: "web_search",
 		Description: "Search the web. Returns title/url/snippet for each hit. Works " +
 			"with no API key (uses DuckDuckGo + Bing HTML scraping); set " +
-			"DEEPSEEK_API_KEY / BRAVE_SEARCH_API_KEY / TAVILY_API_KEY / SERPER_API_KEY " +
+			"DEEPSEEK_API_KEY / BRAVE_SEARCH_API_KEY / TAVILY_API_KEY / SERPER_API_KEY / " +
+			"KEENABLE_API_KEY " +
 			"to opt into a paid backend with higher quality and stricter ToS. The " +
 			"Provider field in the response tells you which backend actually " +
 			"produced the results.",
@@ -457,6 +461,58 @@ func searchSerper(ctx context.Context, query string, max int) ([]WebSearchResult
 	}
 	return out, nil
 }
+
+// searchKeenable: https://api.keenable.ai/v1/search
+// Keyed only (X-API-Key). It sits last among the keyed backends, so it is
+// used only when KEENABLE_API_KEY is the sole search key set, or when the
+// backends ahead of it fail or return nothing. Generated cards are disabled
+// because their URLs expire after one day, while search results can be retained
+// as citations.
+func searchKeenable(ctx context.Context, query string, max int) ([]WebSearchResult, error) {
+	body, _ := json.Marshal(map[string]any{
+		"query":              query,
+		"max_results":        max,
+		"snippet_max_length": keenableSnippetMaxRunes,
+		"disable_cards":      true,
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, keenableEndpoint, bytes.NewReader(body))
+	req.Header.Set("X-API-Key", os.Getenv("KEENABLE_API_KEY"))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := webHTTPClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("keenable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("keenable: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var data struct {
+		Results []struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Snippet string `json:"snippet"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, fmt.Errorf("keenable: decode: %w", err)
+	}
+	out := make([]WebSearchResult, 0, len(data.Results))
+	for _, r := range data.Results {
+		if r.URL == "" {
+			continue
+		}
+		out = append(out, WebSearchResult{Title: r.Title, URL: r.URL, Snippet: truncateRunes(r.Snippet, keenableSnippetMaxRunes)})
+	}
+	return out, nil
+}
+
+// keenableSnippetMaxRunes caps each Keenable snippet both in the API request
+// and locally before handing it to the LLM. Without the upstream cap, snippets
+// can run to several thousand characters each and inflate the response even
+// though the local guard keeps them from flooding the conversation.
+const keenableSnippetMaxRunes = 300
 
 // ───────────────────── zero-key HTML backends ─────────────────────
 

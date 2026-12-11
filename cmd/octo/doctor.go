@@ -147,6 +147,7 @@ func runDoctor(_ []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "        BRAVE_SEARCH_API_KEY   1000 searches/month free   https://brave.com/search/api/")
 		fmt.Fprintln(stdout, "        TAVILY_API_KEY         1000 searches/month free   https://www.tavily.com/")
 		fmt.Fprintln(stdout, "        SERPER_API_KEY         2500 free, then $1/1000    https://serper.dev/")
+		fmt.Fprintln(stdout, "        KEENABLE_API_KEY       100k/month free, $4/1000   https://keenable.ai/")
 	}
 
 	fmt.Fprintln(stdout)

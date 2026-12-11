@@ -28,7 +28,7 @@ func swapEndpoint(t *testing.T, target *string, value string) {
 // known "zero-key" state, then restores them on cleanup.
 func clearSearchEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"DEEPSEEK_API_KEY", "BRAVE_SEARCH_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY"} {
+	for _, k := range []string{"DEEPSEEK_API_KEY", "BRAVE_SEARCH_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "KEENABLE_API_KEY"} {
 		t.Setenv(k, "")
 	}
 }
@@ -161,6 +161,65 @@ func TestWebSearch_SerperWhenOnlySerperSet(t *testing.T) {
 	_ = json.Unmarshal([]byte(out.Text), &resp)
 	if resp.Provider != "serper" || resp.Results[0].URL != "https://s1" {
 		t.Errorf("unexpected: %+v", resp)
+	}
+}
+
+func TestWebSearch_KeenableWhenOnlyKeenableSet(t *testing.T) {
+	clearSearchEnv(t)
+	resetDDGCooldown()
+	t.Setenv("KEENABLE_API_KEY", "kk")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "kk" {
+			t.Errorf("Keenable key header wrong: %q", r.Header.Get("X-API-Key"))
+		}
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Query            string `json:"query"`
+			MaxResults       int    `json:"max_results"`
+			SnippetMaxLength int    `json:"snippet_max_length"`
+			DisableCards     bool   `json:"disable_cards"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Errorf("Keenable body is not valid JSON: %v", err)
+		}
+		if req.Query != "x" || req.MaxResults != 5 || req.SnippetMaxLength != keenableSnippetMaxRunes || !req.DisableCards {
+			t.Errorf("Keenable request wrong: %+v", req)
+		}
+		_, _ = w.Write([]byte(`{"query":"x","mode":"pro","results":[` +
+			`{"title":"K1","url":"https://k1","description":"","snippet":"first page text"},` +
+			`{"title":"K2","url":"https://k2","description":"","snippet":"second page text"},` +
+			`{"title":"no url","url":""}]}`))
+	}))
+	defer srv.Close()
+	swapEndpoint(t, &keenableEndpoint, srv.URL)
+
+	out, _ := WebSearchTool{}.Execute(context.Background(), "web_search", map[string]any{"query": "x"})
+	var resp WebSearchResponse
+	_ = json.Unmarshal([]byte(out.Text), &resp)
+	if resp.Provider != "keenable" || len(resp.Results) != 2 {
+		t.Fatalf("unexpected: %+v", resp)
+	}
+	if resp.Results[0].Snippet != "first page text" || resp.Results[1].Snippet != "second page text" {
+		t.Errorf("snippet mapping wrong: %+v", resp.Results)
+	}
+}
+
+func TestWebSearch_KeenableRanksAfterOtherKeys(t *testing.T) {
+	clearSearchEnv(t)
+	t.Setenv("KEENABLE_API_KEY", "kk")
+	if got := WebSearchKeyedBackend(); got != "keenable" {
+		t.Errorf("keenable only: got %q, want \"keenable\"", got)
+	}
+	t.Setenv("SERPER_API_KEY", "sk")
+	if got := WebSearchKeyedBackend(); got != "serper" {
+		t.Errorf("serper + keenable: got %q, want \"serper\"", got)
+	}
+	if got := WebSearchKeyEnvVar("keenable"); got != "KEENABLE_API_KEY" {
+		t.Errorf("WebSearchKeyEnvVar(keenable) = %q", got)
+	}
+	if WebSearchIsScrapedBackend("keenable") {
+		t.Error("keenable should not be a scrape backend")
 	}
 }
 

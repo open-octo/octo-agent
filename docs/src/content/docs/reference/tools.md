@@ -77,6 +77,7 @@ API — the first one present wins:
 | `BRAVE_SEARCH_API_KEY` | [Brave Search](https://brave.com/search/api/) | 1000 searches/month |
 | `TAVILY_API_KEY` | [Tavily](https://www.tavily.com/) | 1000 searches/month |
 | `SERPER_API_KEY` | [Serper](https://serper.dev/) | 2500 one-off, then ~$1/1000 |
+| `KEENABLE_API_KEY` | [Keenable](https://keenable.ai/) | 100,000 requests/month per organization, then $4/1000 ([pricing](https://docs.keenable.ai/pricing)) |
 
 Any of the free tiers covers ordinary single-user use. `octo doctor` reports which backend is configured,
 and each result card names the backend that actually answered — a card marked `scraped` means the
