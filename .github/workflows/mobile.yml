@@ -37,11 +37,9 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          # 22 is @capacitor/cli 8's floor (engines.node >=22.0.0). It has been
-          # the installed cli major for a while, so 20 was already below the
-          # floor — npm only warns, it doesn't fail, which is why nothing caught
-          # it. Matches the Go/desktop/pages workflows, which are all on 22.
-          node-version: '22'
+          # @capacitor/cli 9 requires Node >=24. The web-only workflows can
+          # remain on Node 22 because they do not install the Capacitor CLI.
+          node-version: '24'
           cache: npm
           cache-dependency-path: mobile/package-lock.json
 
