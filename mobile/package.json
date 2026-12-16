@@ -15,7 +15,7 @@
     "jsqr": "^1.4.0"
   },
   "devDependencies": {
-    "@capacitor/android": "^8.5.3",
+    "@capacitor/android": "^9.2.0",
     "@capacitor/cli": "^9.1.0",
     "@capacitor/ios": "^8.5.3",
     "esbuild": "^0.28.2",
