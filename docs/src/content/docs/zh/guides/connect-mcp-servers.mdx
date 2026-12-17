@@ -86,6 +86,25 @@ header 发送：
 连接后，octo 可以通过 `mcp__floo__list_apps`、`mcp__floo__plan_deploy` 等工具列出和创建 Floo
 应用、部署应用、读取日志并设置环境变量。
 
+## 接入 Revenue Scout
+
+[Revenue Scout](https://revenuescout.ai/product/agents) 提供托管的 MCP 服务，你可以用它读取工作区内已保存的潜在客户记录及相关证据。
+在 `~/.octo/mcp.json` 中添加以下 Streamable HTTP 条目。
+
+```json
+{
+  "mcpServers": {
+    "revenue-scout": {
+      "url": "https://revenuescout.ai/api/mcp",
+      "auth": "oauth"
+    }
+  }
+}
+```
+
+Octo 会请求 Revenue Scout 公布的全部 OAuth 权限范围，其中包括写入权限。请在浏览器中查看所请求的权限，再决定是否授权。
+连接后，可以先让 Octo 读取一条已保存的潜在客户记录或相关证据。
+
 ## Tool Search
 
 当 MCP 服务暴露大量工具时，每一轮都上传全部工具 schema 会浪费上下文、拖累准确率。Tool Search

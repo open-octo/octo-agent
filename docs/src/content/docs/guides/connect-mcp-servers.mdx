@@ -92,6 +92,27 @@ settings) as a static header instead:
 Once connected, octo can list and create Floo apps, deploy them, read logs, and set environment
 variables through tools such as `mcp__floo__list_apps` and `mcp__floo__plan_deploy`.
 
+## Connect Revenue Scout
+
+[Revenue Scout](https://revenuescout.ai/product/agents) lets you read saved prospect records and evidence
+in your workspace through a hosted MCP server. Add the Streamable HTTP entry below to
+`~/.octo/mcp.json`.
+
+```json
+{
+  "mcpServers": {
+    "revenue-scout": {
+      "url": "https://revenuescout.ai/api/mcp",
+      "auth": "oauth"
+    }
+  }
+}
+```
+
+Octo requests every OAuth scope that Revenue Scout advertises, including write permissions.
+Review the requested access in your browser before authorizing. Once connected, start by asking Octo
+to read a saved prospect record or its evidence.
+
 ## Tool Search
 
 When MCP servers expose many tools, uploading every schema on every turn wastes context and hurts
