@@ -157,6 +157,24 @@ func TestBailianDialect_UsesEnableThinkingBoolean(t *testing.T) {
 		if off.EnableThinking == nil || *off.EnableThinking {
 			t.Errorf("stream=%v: off enable_thinking = %v, want explicit false", stream, off.EnableThinking)
 		}
+		if off.ThinkingBudget != 0 {
+			t.Errorf("stream=%v: off thinking_budget = %d, want omitted", stream, off.ThinkingBudget)
+		}
+	}
+}
+
+// Bailian turns the effort level into a thinking_budget token cap, rising
+// with the level and never above DashScope's 262144 ceiling.
+func TestBailianDialect_ThinkingBudgetByEffort(t *testing.T) {
+	want := map[string]int{"low": 4096, "medium": 16384, "high": 32768, "xhigh": 48000, "max": 64000}
+	for effort, budget := range want {
+		got := captureRequestModel(t, DialectBailian, "qwen3.7-plus", effort, false)
+		if got.ThinkingBudget != budget {
+			t.Errorf("%s: thinking_budget = %d, want %d", effort, got.ThinkingBudget, budget)
+		}
+		if got.ReasoningEffort != "" {
+			t.Errorf("%s: reasoning_effort = %q, want omitted", effort, got.ReasoningEffort)
+		}
 	}
 }
 
