@@ -258,6 +258,9 @@ func buildClient(name, apiKey, baseURL, protocol string, headers map[string]stri
 		// vendor-specific quirks (DeepSeek's thinking-mode toggle); names the
 		// client doesn't recognise leave the request in its generic shape.
 		client.Dialect = name
+		if v.CustomEndpoint {
+			client.Dialect = customEndpointDialect(baseURL)
+		}
 		client.Headers = headers
 		client.Limiter = limiter
 		return client, nil
@@ -276,6 +279,26 @@ func buildClient(name, apiKey, baseURL, protocol string, headers map[string]stri
 	default:
 		return nil, fmt.Errorf("unknown protocol %q for provider %q", proto, name)
 	}
+}
+
+// customEndpointDialect picks the request dialect for a Custom endpoint
+// speaking the OpenAI protocol. A base URL that is a known vendor's endpoint
+// (as written, or with a trailing "/v1" dropped) gets that vendor's id as its
+// dialect, so a Custom entry pointed at api.deepseek.com behaves like the
+// DeepSeek vendor. A vendor whose id is no dialect constant (xai, glm, …)
+// thereby keeps the generic shape, exactly as it does as a built-in vendor.
+// Any other URL — a gateway or proxy — gets DialectAuto, which infers the
+// dialect from each request's model id instead of clamping every effort to
+// the generic shape.
+func customEndpointDialect(baseURL string) string {
+	u := strings.TrimSuffix(strings.TrimSpace(baseURL), "/")
+	if id := VendorByBaseURL(u); id != "" {
+		return id
+	}
+	if id := VendorByBaseURL(strings.TrimSuffix(u, "/v1")); id != "" {
+		return id
+	}
+	return openai.DialectAuto
 }
 
 // isOfficialOpenAIBaseURL reports whether baseURL is api.openai.com itself,
