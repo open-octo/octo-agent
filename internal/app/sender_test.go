@@ -545,3 +545,32 @@ func TestTestConnection_UnknownProvider(t *testing.T) {
 		t.Error("expected error for unknown provider")
 	}
 }
+
+// A Custom OpenAI-protocol endpoint takes the dialect of the vendor whose
+// endpoint its base URL is (trailing "/" or "/v1" ignored), and DialectAuto
+// for any other URL, so effort isn't clamped to the generic shape.
+func TestBuildClient_CustomEndpointDialect(t *testing.T) {
+	cases := map[string]string{
+		"https://api.deepseek.com":                          openai.DialectDeepSeek,
+		"https://api.deepseek.com/v1":                       openai.DialectDeepSeek,
+		"https://api.deepseek.com/v1/":                      openai.DialectDeepSeek,
+		"https://dashscope.aliyuncs.com/compatible-mode/v1": openai.DialectBailian,
+		"https://openrouter.ai/api/v1":                      openai.DialectOpenRouter,
+		"https://llm-gateway.example.com":                   openai.DialectAuto,
+		"http://localhost:4000/v1":                          openai.DialectAuto,
+		"https://api.minimax.io":                            "minimax",
+	}
+	for base, want := range cases {
+		p, err := buildClient(ProviderCustom, "test-key", base, "openai", nil, nil)
+		if err != nil {
+			t.Fatalf("buildClient(custom, %q): %v", base, err)
+		}
+		oc, ok := p.(*openai.Client)
+		if !ok {
+			t.Fatalf("buildClient(custom, %q) returned %T, want *openai.Client", base, p)
+		}
+		if oc.Dialect != want {
+			t.Errorf("buildClient(custom, %q).Dialect = %q, want %q", base, oc.Dialect, want)
+		}
+	}
+}

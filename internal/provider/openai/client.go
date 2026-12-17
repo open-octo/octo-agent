@@ -79,6 +79,46 @@ const DialectBailian = "bailian"
 // https://platform.kimi.ai/docs/api/chat.
 const DialectKimi = "kimi"
 
+// DialectAuto picks the dialect per request from the model id (see
+// DialectForModel). Assign it to Client.Dialect for a Custom endpoint whose
+// base URL names no known vendor — typically a gateway such as LiteLLM that
+// fronts several vendors' models behind one URL, where the model id is the
+// only signal of which reasoning shape the upstream expects.
+const DialectAuto = "auto"
+
+// DialectForModel infers a reasoning dialect from a model id, or "" when the
+// id names no known family. A routing prefix ("deepseek/", "dashscope/") is
+// ignored. Used only under DialectAuto, i.e. after the base URL failed to
+// identify a vendor: a vendor's own endpoint decides the request shape, not
+// the model (DashScope serves deepseek-r1 with its enable_thinking shape).
+//
+// Deliberately narrow, since a wrong guess sends fields the upstream may
+// reject where the generic shape would have worked:
+//   - deepseek: open-weight R1 / distill builds are excluded — they are
+//     usually self-hosted (vLLM, Ollama), whose reasoning_effort does not
+//     take "max" and which know no thinking toggle.
+//   - qwen: maps to the DashScope shape; qwq is excluded because it is
+//     thinking-only and DashScope rejects enable_thinking:false for it.
+//   - gpt-*: not inferred; older gpt-5 releases reject "xhigh".
+func DialectForModel(model string) string {
+	m := strings.ToLower(model)
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	switch {
+	case strings.Contains(m, "deepseek"):
+		if strings.Contains(m, "r1") || strings.Contains(m, "distill") {
+			return ""
+		}
+		return DialectDeepSeek
+	case strings.HasPrefix(m, "qwen"):
+		return DialectBailian
+	case strings.HasPrefix(m, "kimi"), strings.HasPrefix(m, "k3"):
+		return DialectKimi
+	}
+	return ""
+}
+
 // DefaultStreamIdleTimeout bounds how long a streaming response may go silent
 // (no bytes received) before SendStream aborts it as a stall. Chat Completions
 // backends stream chunks continuously while generating, so a healthy stream
@@ -159,8 +199,15 @@ type Client struct {
 //     model gets the same nested toggle as DeepSeek with no reasoning_effort.
 //   - Generic OpenAI-compatible: top out at "high" and reject unknown enums, so
 //     both "xhigh" and "max" clamp to "high"; "thinking" is never sent.
+//   - Auto (Custom endpoint behind a gateway): resolved per request by
+//     DialectForModel to one of the above; an unrecognised model gets the
+//     generic shape.
 func (c *Client) applyReasoning(body *apiRequest, effort string) {
-	switch c.Dialect {
+	dialect := c.Dialect
+	if dialect == DialectAuto {
+		dialect = DialectForModel(body.Model)
+	}
+	switch dialect {
 	case DialectDeepSeek:
 		// fall through to the toggle logic below.
 	case DialectOpenAI:
