@@ -55,9 +55,10 @@ const DialectOpenAI = "openai"
 const DialectOpenRouter = "openrouter"
 
 // DialectBailian selects DashScope's (Alibaba Bailian) reasoning shape: a
-// plain top-level enable_thinking boolean — there is no reasoning_effort
-// field at all, flat or nested, so the generic fallback's clamped
-// reasoning_effort is silently ignored. Assign it to Client.Dialect for the
+// plain top-level enable_thinking boolean plus a thinking_budget token cap.
+// DashScope validates reasoning_effort (none..xhigh, "max" is a 400) but it
+// showed no consistent effect on depth for qwen3.7-plus, so the generic
+// fallback's reasoning_effort does not tune it. Assign it to Client.Dialect for the
 // "bailian" vendor. See
 // https://www.alibabacloud.com/help/en/model-studio/deep-thinking.
 const DialectBailian = "bailian"
@@ -189,9 +190,11 @@ type Client struct {
 //   - OpenRouter: forwards verbatim into the nested reasoning object — its
 //     effort enum ("none".."max") is a superset of ours, so no clamping is
 //     needed. Omitted (nil) entirely when effort is "".
-//   - Bailian (DashScope): no reasoning_effort field at all — only a plain
-//     enable_thinking boolean, sent explicitly either way (true/false) since
-//     per-model defaults vary.
+//   - Bailian (DashScope): a plain enable_thinking boolean, sent explicitly
+//     either way (true/false) since per-model defaults vary, plus a
+//     thinking_budget token cap for the effort level (see
+//     bailianThinkingBudget). Its reasoning_effort is not used: it rejects
+//     "max", and on qwen3.7-plus it showed no consistent effect on depth.
 //   - Kimi: model-dependent (see DialectKimi) — k3 gets a top-level
 //     reasoning_effort clamped to its only supported value, "max", or the
 //     nested toggle set to "disabled" when effort is "" (k3.1, which can't
@@ -229,6 +232,7 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 		// "bailian" entry), so this only bites a hand-typed custom model id.
 		enabled := effort != ""
 		body.EnableThinking = &enabled
+		body.ThinkingBudget = bailianThinkingBudget(effort)
 		return
 	case DialectKimi:
 		m := strings.ToLower(body.Model)
@@ -263,6 +267,26 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 	} else {
 		body.Thinking = &apiThinking{Type: "enabled"}
 	}
+}
+
+// bailianThinkingBudget maps an effort level to a DashScope thinking_budget,
+// on the same scale as the Anthropic thinking budgets (app's
+// AnthropicThinkingBudget), all well under DashScope's 262144 ceiling. "" (off)
+// and unknown levels yield 0, which omits the field.
+func bailianThinkingBudget(effort string) int {
+	switch effort {
+	case "low":
+		return 4096
+	case "medium":
+		return 16384
+	case "high":
+		return 32768
+	case "xhigh":
+		return 48000
+	case "max":
+		return 64000
+	}
+	return 0
 }
 
 // policy returns the configured retry policy, or the package default when the

@@ -67,9 +67,14 @@ type apiRequest struct {
 	Thinking *apiThinking `json:"thinking,omitempty"`
 	// EnableThinking is DashScope's (Alibaba Bailian) on/off toggle — a plain
 	// boolean rather than DeepSeek/Kimi's {type: "enabled"|"disabled"} object.
-	// Set only for the bailian dialect (see Client.applyReasoning). DashScope
-	// has no reasoning_effort field at all.
+	// Set only for the bailian dialect (see Client.applyReasoning).
 	EnableThinking *bool `json:"enable_thinking,omitempty"`
+	// ThinkingBudget caps DashScope's reasoning tokens — its only depth
+	// control that takes effect on the Qwen hybrid models (verified on
+	// qwen3.7-plus: a budget of 200 yields exactly 200 reasoning tokens;
+	// values above 262144 are rejected). Set only for the bailian dialect
+	// while thinking is on; see bailianThinkingBudget.
+	ThinkingBudget int `json:"thinking_budget,omitempty"`
 }
 
 // apiReasoning is OpenRouter's nested reasoning-tuning object. Effort accepts
