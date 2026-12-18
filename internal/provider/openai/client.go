@@ -80,6 +80,20 @@ const DialectBailian = "bailian"
 // https://platform.kimi.ai/docs/api/chat.
 const DialectKimi = "kimi"
 
+// DialectGLM selects Zhipu GLM's reasoning shape (BigModel / Z.ai docs): the
+// same nested thinking {type} toggle as DeepSeek, plus a top-level
+// reasoning_effort on GLM-5.2 and later. What each generation accepts differs:
+//   - GLM-5.3 and later: thinking is forced on and cannot be disabled, and
+//     reasoning_effort takes only "low" | "high" | "max" — so our levels fold
+//     onto those three, and "off" sends nothing.
+//   - GLM-5.2: reasoning_effort takes our full set (it maps low/medium up to
+//     high and xhigh up to max itself) and thinking can be toggled.
+//   - earlier GLM: no documented reasoning_effort, so only the toggle.
+//
+// Assign it to Client.Dialect for the "glm" vendor. See
+// https://docs.z.ai/guides/capabilities/thinking-mode.
+const DialectGLM = "glm"
+
 // DialectAuto picks the dialect per request from the model id (see
 // DialectForModel). Assign it to Client.Dialect for a Custom endpoint whose
 // base URL names no known vendor — typically a gateway such as LiteLLM that
@@ -116,6 +130,8 @@ func DialectForModel(model string) string {
 		return DialectBailian
 	case strings.HasPrefix(m, "kimi"), strings.HasPrefix(m, "k3"):
 		return DialectKimi
+	case strings.HasPrefix(m, "glm-"):
+		return DialectGLM
 	}
 	return ""
 }
@@ -200,6 +216,9 @@ type Client struct {
 //     nested toggle set to "disabled" when effort is "" (k3.1, which can't
 //     turn reasoning off, gets reasoning_effort "low" instead); every other kimi
 //     model gets the same nested toggle as DeepSeek with no reasoning_effort.
+//   - GLM: model-dependent (see DialectGLM) — the thinking toggle, plus
+//     reasoning_effort on GLM-5.2 (verbatim) and GLM-5.3+ (folded to
+//     low/high/max; thinking cannot be turned off there).
 //   - Generic OpenAI-compatible: top out at "high" and reject unknown enums, so
 //     both "xhigh" and "max" clamp to "high"; "thinking" is never sent.
 //   - Auto (Custom endpoint behind a gateway): resolved per request by
@@ -234,6 +253,9 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 		body.EnableThinking = &enabled
 		body.ThinkingBudget = bailianThinkingBudget(effort)
 		return
+	case DialectGLM:
+		applyGLMReasoning(body, effort)
+		return
 	case DialectKimi:
 		m := strings.ToLower(body.Model)
 		switch {
@@ -267,6 +289,79 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 	} else {
 		body.Thinking = &apiThinking{Type: "enabled"}
 	}
+}
+
+// applyGLMReasoning shapes the request for a GLM model per DialectGLM.
+func applyGLMReasoning(body *apiRequest, effort string) {
+	major, minor := glmVersion(body.Model)
+	switch {
+	case major > 5 || (major == 5 && minor >= 3):
+		// Thinking is forced on: nothing can switch it off, and an explicit
+		// "disabled" is not something these models document accepting.
+		switch effort {
+		case "":
+			return
+		case "minimal", "low":
+			body.ReasoningEffort = "low"
+		case "medium", "high":
+			body.ReasoningEffort = "high"
+		default: // "xhigh", "max"
+			body.ReasoningEffort = "max"
+		}
+		body.Thinking = &apiThinking{Type: "enabled"}
+	case major == 5 && minor == 2:
+		if effort == "" {
+			body.Thinking = &apiThinking{Type: "disabled"}
+			return
+		}
+		body.ReasoningEffort = effort
+		body.Thinking = &apiThinking{Type: "enabled"}
+	default:
+		if effort == "" {
+			body.Thinking = &apiThinking{Type: "disabled"}
+		} else {
+			body.Thinking = &apiThinking{Type: "enabled"}
+		}
+	}
+}
+
+// glmVersion extracts the generation from a GLM model id ("glm-5.4" → 5, 4;
+// "glm-5-turbo" → 5, 0; "zai/glm-4.7-flash" → 4, 7). An id it can't parse
+// yields 0, 0, which falls back to the earliest-generation shape.
+func glmVersion(model string) (major, minor int) {
+	m := strings.ToLower(model)
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	m, ok := strings.CutPrefix(m, "glm-")
+	if !ok {
+		return 0, 0
+	}
+	n, rest := leadingInt(m)
+	if n < 0 {
+		return 0, 0
+	}
+	major = n
+	if r, ok := strings.CutPrefix(rest, "."); ok {
+		if n, _ := leadingInt(r); n > 0 {
+			minor = n
+		}
+	}
+	return major, minor
+}
+
+// leadingInt parses the decimal digits at the start of s, returning -1 when
+// there are none, and the remainder of s.
+func leadingInt(s string) (int, string) {
+	i, n := 0, 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		n = n*10 + int(s[i]-'0')
+		i++
+	}
+	if i == 0 {
+		return -1, s
+	}
+	return n, s[i:]
 }
 
 // bailianThinkingBudget maps an effort level to a DashScope thinking_budget,

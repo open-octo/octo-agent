@@ -286,6 +286,8 @@ func TestDialectForModel(t *testing.T) {
 		"qwq-plus":                     "",
 		"kimi-k2.5":                    DialectKimi,
 		"k3.1-pro":                     DialectKimi,
+		"glm-5.4":                      DialectGLM,
+		"zai/glm-5.2":                  DialectGLM,
 		"gpt-5.4":                      "",
 		"my-fast-model":                "",
 		"":                             "",
@@ -343,5 +345,61 @@ func TestAutoDialect_OffAndKimi(t *testing.T) {
 	k3 := captureRequestModel(t, DialectAuto, "k3", "high", false)
 	if k3.ReasoningEffort != "max" {
 		t.Errorf("k3 high: effort=%q, want max (Kimi k3 shape)", k3.ReasoningEffort)
+	}
+}
+
+// GLM's shape depends on the generation: 5.3+ folds effort onto low/high/max
+// and never sends "disabled" (thinking is forced on), 5.2 forwards effort
+// verbatim with the toggle, earlier models get only the toggle.
+func TestGLMDialect_ShapeByGeneration(t *testing.T) {
+	type want struct {
+		effort   string
+		thinking string // "" = omitted
+	}
+	cases := []struct {
+		model, in string
+		want      want
+	}{
+		{"glm-5.4", "max", want{"max", "enabled"}},
+		{"glm-5.4", "xhigh", want{"max", "enabled"}},
+		{"glm-5.4", "medium", want{"high", "enabled"}},
+		{"glm-5.4", "minimal", want{"low", "enabled"}},
+		{"glm-5.4", "", want{"", ""}},
+		{"glm-5.3-flash", "high", want{"high", "enabled"}},
+		{"glm-5.2", "max", want{"max", "enabled"}},
+		{"glm-5.2", "medium", want{"medium", "enabled"}},
+		{"glm-5.2", "", want{"", "disabled"}},
+		{"glm-5", "max", want{"", "enabled"}},
+		{"glm-4.5-air", "", want{"", "disabled"}},
+	}
+	for _, stream := range []bool{false, true} {
+		for _, c := range cases {
+			got := captureRequestModel(t, DialectGLM, c.model, c.in, stream)
+			thinking := ""
+			if got.Thinking != nil {
+				thinking = got.Thinking.Type
+			}
+			if got.ReasoningEffort != c.want.effort || thinking != c.want.thinking {
+				t.Errorf("stream=%v %s effort %q: got effort=%q thinking=%q, want effort=%q thinking=%q",
+					stream, c.model, c.in, got.ReasoningEffort, thinking, c.want.effort, c.want.thinking)
+			}
+		}
+	}
+}
+
+func TestGLMVersion(t *testing.T) {
+	cases := map[string][2]int{
+		"glm-5.4":           {5, 4},
+		"GLM-5.3-Flash":     {5, 3},
+		"zai/glm-4.7-flash": {4, 7},
+		"glm-5-turbo":       {5, 0},
+		"glm-5.10":          {5, 10},
+		"glm-x":             {0, 0},
+		"qwen3.7-plus":      {0, 0},
+	}
+	for model, want := range cases {
+		if major, minor := glmVersion(model); major != want[0] || minor != want[1] {
+			t.Errorf("glmVersion(%q) = %d.%d, want %d.%d", model, major, minor, want[0], want[1])
+		}
 	}
 }

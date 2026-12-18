@@ -559,6 +559,7 @@ func TestBuildClient_CustomEndpointDialect(t *testing.T) {
 		"https://llm-gateway.example.com":                   openai.DialectAuto,
 		"http://localhost:4000/v1":                          openai.DialectAuto,
 		"https://api.minimax.io":                            "minimax",
+		"https://open.bigmodel.cn/api/paas/v4":              openai.DialectGLM,
 	}
 	for base, want := range cases {
 		p, err := buildClient(ProviderCustom, "test-key", base, "openai", nil, nil)
