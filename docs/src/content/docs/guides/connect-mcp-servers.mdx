@@ -113,6 +113,28 @@ Octo requests every OAuth scope that Revenue Scout advertises, including write p
 Review the requested access in your browser before authorizing. Once connected, start by asking Octo
 to read a saved prospect record or its evidence.
 
+## Protocol support
+
+What octo's MCP client implements today:
+
+| Area | Support |
+|---|---|
+| Protocol revision | Requests `2025-03-26` in `initialize` and runs on whatever revision the server answers with. The negotiated revision is echoed in the `MCP-Protocol-Version` header on every HTTP request, so `2025-06-18` servers work too. Revisions without the `initialize` handshake (`2026-07-28`) are not supported. |
+| Transports | **stdio** (`command`) and **Streamable HTTP** (`url`). The legacy HTTP+SSE transport from `2024-11-05` is not supported. |
+| Streamable HTTP details | `Mcp-Session-Id` sessions (released with `DELETE` on close), resuming a broken response stream with `Last-Event-ID`, re-handshake when the session expires, OAuth via `"auth": "oauth"`. |
+| Server features | Tools, resources (read), prompts — all with pagination. |
+| Notifications | `notifications/tools/list_changed`, `resources/list_changed` and `prompts/list_changed` (octo re-lists that surface) and `notifications/progress` on tool calls. Other notifications are ignored. |
+| Server-initiated messages | Only those arriving on the SSE stream of an in-flight request. octo does not keep a standing `GET` stream open, so a message a server pushes between requests is not received. |
+| Not supported | Resource subscriptions (`resources/subscribe`), sampling, roots, elicitation. |
+
+### Reconnecting a server mid-session
+
+To restart a server without restarting octo — for example after rebuilding a stdio server you are
+debugging — open the **MCP Servers** page in the web UI and use the server's reconnect button
+(a stdio server is relaunched), or **Reload** to re-read `~/.octo/mcp.json` and reconnect every
+server. The same actions are available over the API as `POST /api/mcp/servers/{name}/reconnect`
+and `POST /api/mcp/reload`. The model itself has no tool to trigger a reconnect.
+
 ## Tool Search
 
 When MCP servers expose many tools, uploading every schema on every turn wastes context and hurts
