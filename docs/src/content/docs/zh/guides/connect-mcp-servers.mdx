@@ -105,6 +105,27 @@ header 发送：
 Octo 会请求 Revenue Scout 公布的全部 OAuth 权限范围，其中包括写入权限。请在浏览器中查看所请求的权限，再决定是否授权。
 连接后，可以先让 Octo 读取一条已保存的潜在客户记录或相关证据。
 
+## 协议支持
+
+octo 的 MCP 客户端目前的实现范围：
+
+| 方面 | 支持情况 |
+|---|---|
+| 协议版本 | `initialize` 时请求 `2025-03-26`，最终按服务端回复的版本运行。协商出的版本会通过 `MCP-Protocol-Version` 头随每个 HTTP 请求发送，所以 `2025-06-18` 的服务端也能正常使用。不支持取消了 `initialize` 握手的版本（`2026-07-28`）。 |
+| 传输方式 | **stdio**（`command`）和 **Streamable HTTP**（`url`）。不支持 `2024-11-05` 的旧版 HTTP+SSE 传输。 |
+| Streamable HTTP 细节 | 支持 `Mcp-Session-Id` 会话（关闭时用 `DELETE` 释放）、响应流中断后用 `Last-Event-ID` 续传、会话过期后重新握手，以及通过 `"auth": "oauth"` 进行 OAuth 认证。 |
+| 服务端能力 | 工具、资源（读取）、prompt，均支持分页。 |
+| 通知 | `notifications/tools/list_changed`、`resources/list_changed`、`prompts/list_changed`（octo 会重新拉取对应列表），以及工具调用中的 `notifications/progress`。其他通知会被忽略。 |
+| 服务端主动消息 | 只接收进行中请求的 SSE 流里带回的消息。octo 不保持常驻的 `GET` 流，服务端在两次请求之间推送的消息收不到。 |
+| 不支持 | 资源订阅（`resources/subscribe`）、sampling、roots、elicitation。 |
+
+### 会话中途重连服务
+
+想在不重启 octo 的情况下重启某个服务（比如重新构建了正在调试的 stdio 服务），在 Web 界面打开
+**MCP 服务器**页面，点该服务的重新连接按钮（stdio 服务会被重新拉起），或点**刷新**重新读取
+`~/.octo/mcp.json` 并重连全部服务。对应的 API 是 `POST /api/mcp/servers/{name}/reconnect` 和
+`POST /api/mcp/reload`。模型本身没有触发重连的工具。
+
 ## Tool Search
 
 当 MCP 服务暴露大量工具时，每一轮都上传全部工具 schema 会浪费上下文、拖累准确率。Tool Search
