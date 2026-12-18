@@ -2414,6 +2414,26 @@ func (w *wsStreamWriter) handleEvent(ev agent.AgentEvent) {
 		}
 		w.server.liveStateMu.Unlock()
 
+	case agent.EventReasoningEffortAdjusted:
+		// The provider settled on a lower level than requested (upstream
+		// rejected it, or a cap remembered for this conversation applied).
+		// Store the level in use for sessionStatusFieldsWith (refreshes/reconnects
+		// show it) and notify the UI only when the pair changes — every later
+		// request that hits the remembered cap reports the same pair.
+		requested := ev.ReasoningRequested
+		used := ev.ReasoningUsed
+		if used == "" {
+			used = "off"
+		}
+		if w.server.setReasoningEffortAdjusted(w.sessionID, requested, used) {
+			w.hub.broadcast(w.sessionID, map[string]any{
+				"type":       "reasoning_effort_adjusted",
+				"session_id": w.sessionID,
+				"requested":  requested,
+				"used":       used,
+			})
+		}
+
 	case agent.EventCompactDone:
 		// Compaction folded the FoldedMsgs oldest messages into one summary
 		// message, shifting every later index down — including the turn's

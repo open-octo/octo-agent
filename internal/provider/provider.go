@@ -55,6 +55,15 @@ type Request struct {
 	// provider reports. It is set for both Send and SendStream so non-streaming
 	// callers still get the events. Nil-safe.
 	OnServerTool func(step ServerToolStep)
+
+	// OnReasoningEffortAdjusted, when non-nil, is called by providers that
+	// negotiate reasoning effort at request time (the OpenAI-compatible
+	// client) whenever the effort that was actually accepted differs from
+	// ReasoningEffort — because the upstream rejected the requested level and
+	// a lower rung succeeded, or a remembered cap applied. requested is
+	// ReasoningEffort; used is the accepted level ("" means the field was
+	// omitted, i.e. reasoning off). Nil-safe.
+	OnReasoningEffortAdjusted func(requested, used string)
 }
 
 // Response is the assistant reply produced by Send.

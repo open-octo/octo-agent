@@ -607,6 +607,9 @@ func replToolEventHandler(stdout, chrome io.Writer, plain bool) func(agent.Agent
 	// Count of `·` typing-indicator dots emitted while the LLM streams the
 	// in-flight tool's input arguments. Reset on tool_started.
 	inputDots := 0
+	// Dedupe the reasoning-effort downgrade notice: the provider reports the
+	// same remembered cap on every request, so only a changed pair prints.
+	lastReasoningAdjusted := ""
 
 	return func(ev agent.AgentEvent) {
 		switch ev.Kind {
@@ -664,6 +667,24 @@ func replToolEventHandler(stdout, chrome io.Writer, plain bool) func(agent.Agent
 				delete(startedAt, ev.ToolID)
 			}
 			fmt.Fprintf(chrome, "↳ %s ✗ (%s) — %s\n", ev.ToolName, elapsed, truncate1Line(ev.Err))
+
+		case agent.EventReasoningEffortAdjusted:
+			// The provider accepted a lower level than requested (or applied a
+			// cap learned earlier in this conversation). One muted line per
+			// distinct requested→used pair.
+			if ev.ReasoningRequested == "" {
+				break
+			}
+			used := ev.ReasoningUsed
+			if used == "" {
+				used = "off"
+			}
+			pair := ev.ReasoningRequested + ">" + used
+			if pair == lastReasoningAdjusted {
+				break
+			}
+			lastReasoningAdjusted = pair
+			fmt.Fprintf(chrome, "✦ reasoning effort %s unavailable · using %s\n", ev.ReasoningRequested, used)
 
 		case agent.EventServerTool:
 			// Server-side search step (deepseek_web_search). One line per step:

@@ -663,6 +663,12 @@ func (s *Server) handlePutReasoningEffort(w http.ResponseWriter, r *http.Request
 		log.Printf("[server] reload default sender after reasoning_effort change: %v", err)
 	}
 
+	// The requested level changed: drop every session's downgraded level and
+	// the provider caps learned under the previous request so the next turn
+	// probes the new level fresh.
+	s.clearReasoningEffortAdjusted("")
+	app.ForgetReasoningEffortCaps("")
+
 	sessions, _ := agent.ListSessions(0)
 	statusCfg, statusCfgErr := config.Load()
 	for _, sess := range sessions {

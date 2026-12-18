@@ -1321,6 +1321,33 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
       }
     }))
 
+    // The provider settled on a lower reasoning level than requested because
+    // the upstream rejected it (or a cap remembered for this conversation
+    // applied). The chip below the composer must show the level actually in
+    // use; the transcript gets one muted notice per change — the server only
+    // broadcasts when the requested/used pair changes, so later requests
+    // hitting the remembered cap do not repeat it.
+    cleanups.push(ws.on('reasoning_effort_adjusted', (ev) => {
+      if ((ev as any).session_id && (ev as any).session_id !== sid) return
+      const requested = (ev as any).requested ?? ''
+      const used = (ev as any).used || 'off'
+      chatReasoningEffort.update(r => ({ ...r, [sid]: used }))
+      // Match the chip label (Composer capitalises the raw level).
+      const cap = (lvl: string) => lvl ? lvl[0].toUpperCase() + lvl.slice(1) : 'Off'
+      addChatMsg(sid, {
+        id: uid('note'),
+        type: 'notice',
+        content: tr('chat.reasoning_effort_adjusted')
+          .replace('{requested}', cap(requested))
+          .replace('{used}', cap(used)),
+        level: 'info',
+        createdAt: Date.now(),
+        streaming: false,
+        tools: [],
+        todos: [],
+      })
+    }))
+
     cleanups.push(ws.on('todo_update', (ev) => {
       if ((ev as any).session_id && (ev as any).session_id !== sid) return
       chatTodos.update(t => ({ ...t, [sid]: (ev as any).todos ?? [] }))

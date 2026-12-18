@@ -420,7 +420,12 @@ type tuiModel struct {
 	// takeoverShown records that the takeover notice is on screen, so turns
 	// nobody typed (background notices, loop wakeups) don't repeat it.
 	takeoverShown bool
-	cancelTurn    context.CancelFunc
+	// lastReasoningAdjusted dedupes the reasoning-effort downgrade notice:
+	// the provider reports the same remembered cap on every request, so only a
+	// change in the requested→used pair prints. Cleared on /thinking and
+	// /model so a fresh choice can report its outcome again.
+	lastReasoningAdjusted string
+	cancelTurn            context.CancelFunc
 
 	// wakeupTimer is the armed in-session loop wakeup (schedule_wakeup tool),
 	// nil when no loop is running. loopActive mirrors it for the activity line.
@@ -1888,6 +1893,27 @@ func (m *tuiModel) handleEvent(ev agent.AgentEvent) {
 					c.FoldedMsgs, humanTokens(c.BeforeTokens), humanTokens(c.AfterTokens))))
 			}
 		}
+		return
+
+	case agent.EventReasoningEffortAdjusted:
+		// The provider stepped down to a lower level than requested (or reused
+		// a cap learned earlier in this session). One muted line per distinct
+		// requested→used pair; the session shows the level actually in use
+		// from here on.
+		if ev.ReasoningRequested == "" {
+			return
+		}
+		used := ev.ReasoningUsed
+		if used == "" {
+			used = "off"
+		}
+		pair := ev.ReasoningRequested + ">" + used
+		if pair == m.lastReasoningAdjusted {
+			return
+		}
+		m.lastReasoningAdjusted = pair
+		m.printlnBlock(noticeStyle.Render(fmt.Sprintf(
+			"✦ reasoning effort %s unavailable · using %s", ev.ReasoningRequested, used)))
 		return
 
 	case agent.EventGoalUpdated:

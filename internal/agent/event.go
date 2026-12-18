@@ -21,6 +21,14 @@ const (
 	// only: no ToolExecutor is involved and nothing is dispatched.
 	EventServerTool EventKind = "server_tool"
 
+	// EventReasoningEffortAdjusted fires when the provider sent a different
+	// reasoning-effort level than requested because the upstream rejected the
+	// requested one (or a ceiling remembered for this conversation applied).
+	// ReasoningRequested / ReasoningUsed carry the levels; used "" means the
+	// effort field was omitted. Observers use it to keep the displayed level
+	// equal to the level actually in use.
+	EventReasoningEffortAdjusted EventKind = "reasoning_effort_adjusted"
+
 	// EventToolInputDelta fires zero or more times while the LLM is
 	// streaming a tool_use block's input arguments (e.g. write_file's
 	// content field). ToolID / ToolName identify the call; InputDelta is
@@ -145,6 +153,7 @@ const EventToolOutputCap = 8 * 1024
 //   - EventGoalUpdated:     Goal
 //   - EventImageDescribing: ImageName, ImageIndex, ImageTotal, ImageStatus, Err (on "failed")
 //   - EventServerTool:      ServerTool
+//   - EventReasoningEffortAdjusted: ReasoningRequested, ReasoningUsed
 //
 // JSON tags are included so the WS transport (M8 web server) can marshal
 // events directly without an intermediate type.
@@ -170,6 +179,12 @@ type AgentEvent struct {
 
 	// ServerTool carries one server-side tool step (EventServerTool).
 	ServerTool *ServerToolStep `json:"server_tool,omitempty"`
+
+	// ReasoningRequested / ReasoningUsed carry the requested and actually
+	// accepted effort levels (EventReasoningEffortAdjusted). Used "" means the
+	// effort field was omitted.
+	ReasoningRequested string `json:"reasoning_requested,omitempty"`
+	ReasoningUsed      string `json:"reasoning_used,omitempty"`
 
 	// Steer carries the full inbox items behind an EventSteerInjected —
 	// including attachment blocks — for handlers that render more than the

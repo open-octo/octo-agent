@@ -91,51 +91,16 @@ const DialectKimi = "kimi"
 // https://docs.z.ai/guides/capabilities/thinking-mode.
 const DialectGLM = "glm"
 
-// DialectAuto picks the dialect per request from the model id (see
-// DialectForModel). Assign it to Client.Dialect for a Custom endpoint whose
-// base URL names no known vendor — typically a gateway such as LiteLLM that
-// fronts several vendors' models behind one URL, where the model id is the
-// only signal of which reasoning shape the upstream expects.
-const DialectAuto = "auto"
-
-// DialectForModel infers a reasoning dialect from a model id, or "" when the
-// id names no known family. A routing prefix ("deepseek/", "dashscope/") is
-// ignored. Used only under DialectAuto, i.e. after the base URL failed to
-// identify a vendor: a vendor's own endpoint decides the request shape, not
-// the model (DashScope serves deepseek-r1 with its enable_thinking shape).
-//
-// Deliberately narrow, since a wrong guess sends fields the upstream may
-// reject where the generic shape would have worked:
-//   - deepseek: open-weight R1 / distill builds are excluded — they are
-//     usually self-hosted (vLLM, Ollama), whose reasoning_effort does not
-//     take "max" and which know no thinking toggle.
-//   - qwen: maps to the DashScope shape; qwq is excluded because it is
-//     thinking-only and DashScope rejects enable_thinking:false for it.
-//   - glm: inferred despite GLM also shipping open weights, because GLM's
-//     own API is the common way to reach it behind a gateway and GLM-5.2+
-//     defaults to "max" there — the generic clamp to "high" downgrades it.
-//     A self-hosted GLM behind a Custom endpoint may reject "max".
-//   - gpt-*: not inferred; older gpt-5 releases reject "xhigh".
-func DialectForModel(model string) string {
-	m := strings.ToLower(model)
-	if i := strings.LastIndex(m, "/"); i >= 0 {
-		m = m[i+1:]
-	}
-	switch {
-	case strings.Contains(m, "deepseek"):
-		if strings.Contains(m, "r1") || strings.Contains(m, "distill") {
-			return ""
-		}
-		return DialectDeepSeek
-	case strings.HasPrefix(m, "qwen"):
-		return DialectBailian
-	case strings.HasPrefix(m, "kimi"), strings.HasPrefix(m, "k3"):
-		return DialectKimi
-	case strings.HasPrefix(m, "glm-"):
-		return DialectGLM
-	}
-	return ""
-}
+// Custom endpoints never get a dialect, even when their base URL or model id
+// matches a known vendor: a Custom URL usually fronts several upstreams under
+// one model name (or the user deliberately routes around the vendor's own
+// entry), so neither the URL nor the model id safely identifies how the
+// upstream wants reasoning shaped. They use the generic shape instead: the
+// requested effort is forwarded verbatim and stepped down at request time only
+// if the upstream rejects it (see negotiateReasoning). A vendor whose protocol
+// needs special shaping (OpenRouter's nested object, DashScope's
+// enable_thinking, …) should be configured through its built-in vendor entry,
+// which keeps its dialect.
 
 // DefaultStreamIdleTimeout bounds how long a streaming response may go silent
 // (no bytes received) before SendStream aborts it as a stall. Chat Completions
@@ -193,6 +158,18 @@ type Client struct {
 	Headers map[string]string
 }
 
+// shapesReasoning reports whether c.Dialect is a known dialect that shapes
+// the request itself (see applyReasoning). Anything else — "" for Custom
+// endpoints or an unrecognised vendor id such as "xai" — takes the generic
+// shape, which forwards the effort verbatim and negotiates at request time.
+func (c *Client) shapesReasoning() bool {
+	switch c.Dialect {
+	case DialectDeepSeek, DialectOpenAI, DialectOpenRouter, DialectBailian, DialectGLM, DialectKimi:
+		return true
+	}
+	return false
+}
+
 // applyReasoning populates the reasoning fields of body for the given effort
 // ("" | "low" | "medium" | "high" | "xhigh" | "max"). The accepted value set
 // differs by backend, so each dialect normalises before sending:
@@ -219,17 +196,12 @@ type Client struct {
 //   - GLM: model-dependent (see DialectGLM) — the thinking toggle, plus
 //     reasoning_effort on GLM-5.2 (verbatim) and GLM-5.3+ (folded to
 //     low/high/max; thinking cannot be turned off there).
-//   - Generic OpenAI-compatible: top out at "high" and reject unknown enums, so
-//     both "xhigh" and "max" clamp to "high"; "thinking" is never sent.
-//   - Auto (Custom endpoint behind a gateway): resolved per request by
-//     DialectForModel to one of the above; an unrecognised model gets the
-//     generic shape.
+//   - Generic OpenAI-compatible (any client with Dialect == "", including all
+//     Custom endpoints): forwards the effort verbatim (including "xhigh" and
+//     "max"); Send/SendStream step down the effort ladder if the upstream
+//     rejects the value (see negotiateReasoning). "thinking" is never sent.
 func (c *Client) applyReasoning(body *apiRequest, effort string) {
-	dialect := c.Dialect
-	if dialect == DialectAuto {
-		dialect = DialectForModel(body.Model)
-	}
-	switch dialect {
+	switch c.Dialect {
 	case DialectDeepSeek:
 		// fall through to the toggle logic below.
 	case DialectOpenAI:
@@ -270,9 +242,6 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 		}
 		return
 	default:
-		if effort == "xhigh" || effort == "max" {
-			effort = "high"
-		}
 		body.ReasoningEffort = effort
 		return
 	}
@@ -456,14 +425,8 @@ func (c *Client) Send(ctx context.Context, req provider.Request) (provider.Respo
 		Tools:          toAPITools(req.Tools, c.ServerWebSearch),
 		PromptCacheKey: c.promptCacheKey(req.CacheKey),
 	}
-	c.applyReasoning(&body, req.ReasoningEffort)
 	if body.MaxTokens <= 0 {
 		body.MaxTokens = DefaultMaxTokens
-	}
-
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return provider.Response{}, fmt.Errorf("openai: marshal request: %w", err)
 	}
 
 	httpClient := c.HTTPClient
@@ -482,49 +445,51 @@ func (c *Client) Send(ctx context.Context, req provider.Request) (provider.Respo
 
 	// Retry request establishment + body read on transient failures; parse the
 	// (fixed) response body below. Each attempt gets a fresh body reader.
-	respBody, err := retry.Do(ctx, c.policy(), func(ctx context.Context) ([]byte, retry.Decision, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpointURL(), bytes.NewReader(payload))
+	// negotiateReasoning re-runs this block one effort rung lower when a
+	// generic endpoint rejects the reasoning_effort value.
+	respBody, err := negotiateReasoning(ctx, c, &body, req.ReasoningEffort, req.OnReasoningEffortAdjusted, func(effort string) ([]byte, error) {
+		c.applyReasoning(&body, effort)
+		payload, err := json.Marshal(body)
 		if err != nil {
-			return nil, retry.Decision{}, fmt.Errorf("openai: build request: %w", err)
+			return nil, fmt.Errorf("openai: marshal request: %w", err)
 		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("User-Agent", version.UserAgent())
-		if c.APIKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
-		}
-		provider.SetSessionHeader(ctx, httpReq.Header, c.endpointURL())
-		for k, v := range c.Headers {
-			httpReq.Header.Set(k, v)
-		}
-
-		resp, err := httpClient.Do(httpReq)
-		if err != nil {
-			return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: send: %w", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		return retry.Do(ctx, c.policy(), func(ctx context.Context) ([]byte, retry.Decision, error) {
+			httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpointURL(), bytes.NewReader(payload))
 			if err != nil {
-				return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: read error response: %w", err)
+				return nil, retry.Decision{}, fmt.Errorf("openai: build request: %w", err)
+			}
+			httpReq.Header.Set("Content-Type", "application/json")
+			httpReq.Header.Set("User-Agent", version.UserAgent())
+			if c.APIKey != "" {
+				httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+			}
+			provider.SetSessionHeader(ctx, httpReq.Header, c.endpointURL())
+			for k, v := range c.Headers {
+				httpReq.Header.Set(k, v)
 			}
 
-			dec := retry.Decision{Retry: retry.RetryableStatus(resp.StatusCode), RetryAfter: retry.RetryAfterHeader(resp.Header)}
-			var apiErr apiError
-			if jerr := json.Unmarshal(respBody, &apiErr); jerr == nil && apiErr.Error.Message != "" {
-				return nil, dec, fmt.Errorf(
-					"openai: HTTP %d (%s): %s",
-					resp.StatusCode, apiErr.Error.Type, apiErr.Error.Message,
-				)
+			resp, err := httpClient.Do(httpReq)
+			if err != nil {
+				return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: send: %w", err)
 			}
-			return nil, dec, fmt.Errorf("openai: HTTP %d: %s", resp.StatusCode, string(respBody))
-		}
+			defer resp.Body.Close()
 
-		respBody, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: read response: %w", err)
-		}
-		return respBody, retry.Decision{}, nil
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+				if err != nil {
+					return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: read error response: %w", err)
+				}
+
+				dec := retry.Decision{Retry: retry.RetryableStatus(resp.StatusCode), RetryAfter: retry.RetryAfterHeader(resp.Header)}
+				return nil, dec, newHTTPError(resp.StatusCode, respBody)
+			}
+
+			respBody, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: read response: %w", err)
+			}
+			return respBody, retry.Decision{}, nil
+		})
 	})
 	if err != nil {
 		return provider.Response{}, err

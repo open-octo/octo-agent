@@ -546,22 +546,23 @@ func TestTestConnection_UnknownProvider(t *testing.T) {
 	}
 }
 
-// A Custom OpenAI-protocol endpoint takes the dialect of the vendor whose
-// endpoint its base URL is (trailing "/" or "/v1" ignored), and DialectAuto
-// for any other URL, so effort isn't clamped to the generic shape.
+// Custom OpenAI-protocol endpoints never get a vendor dialect: a Custom URL
+// may front several upstreams under one model name, so the generic shape
+// (verbatim effort + request-time negotiation) handles every base URL and
+// model id uniformly.
 func TestBuildClient_CustomEndpointDialect(t *testing.T) {
-	cases := map[string]string{
-		"https://api.deepseek.com":                          openai.DialectDeepSeek,
-		"https://api.deepseek.com/v1":                       openai.DialectDeepSeek,
-		"https://api.deepseek.com/v1/":                      openai.DialectDeepSeek,
-		"https://dashscope.aliyuncs.com/compatible-mode/v1": openai.DialectBailian,
-		"https://openrouter.ai/api/v1":                      openai.DialectOpenRouter,
-		"https://llm-gateway.example.com":                   openai.DialectAuto,
-		"http://localhost:4000/v1":                          openai.DialectAuto,
-		"https://api.minimax.io":                            "minimax",
-		"https://open.bigmodel.cn/api/paas/v4":              openai.DialectGLM,
+	bases := []string{
+		"https://api.deepseek.com",
+		"https://api.deepseek.com/v1",
+		"https://api.deepseek.com/v1/",
+		"https://dashscope.aliyuncs.com/compatible-mode/v1",
+		"https://openrouter.ai/api/v1",
+		"https://llm-gateway.example.com",
+		"http://localhost:4000/v1",
+		"https://api.minimax.io",
+		"https://open.bigmodel.cn/api/paas/v4",
 	}
-	for base, want := range cases {
+	for _, base := range bases {
 		p, err := buildClient(ProviderCustom, "test-key", base, "openai", nil, nil)
 		if err != nil {
 			t.Fatalf("buildClient(custom, %q): %v", base, err)
@@ -570,8 +571,8 @@ func TestBuildClient_CustomEndpointDialect(t *testing.T) {
 		if !ok {
 			t.Fatalf("buildClient(custom, %q) returned %T, want *openai.Client", base, p)
 		}
-		if oc.Dialect != want {
-			t.Errorf("buildClient(custom, %q).Dialect = %q, want %q", base, oc.Dialect, want)
+		if oc.Dialect != "" {
+			t.Errorf("buildClient(custom, %q).Dialect = %q, want generic (empty)", base, oc.Dialect)
 		}
 	}
 }

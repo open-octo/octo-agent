@@ -1037,6 +1037,16 @@ func (a *Agent) RunStream(
 		ctx = WithServerToolSink(ctx, func(step ServerToolStep) {
 			handler(AgentEvent{Kind: EventServerTool, ServerTool: capServerToolStep(&step)})
 		})
+		// Providers report back when the effort they could actually send
+		// differs from the requested one, so observers can keep the displayed
+		// level equal to the level in use.
+		ctx = WithReasoningEffortSink(ctx, func(adj ReasoningEffortAdjustment) {
+			handler(AgentEvent{
+				Kind:               EventReasoningEffortAdjusted,
+				ReasoningRequested: adj.Requested,
+				ReasoningUsed:      adj.Used,
+			})
+		})
 	}
 
 	// No tools → plain TurnStream with the event-adapting onChunk. The
