@@ -123,6 +123,7 @@ func TestRenderToolCard_ReadFileIsOneLiner(t *testing.T) {
 // gating above: a read past the fold threshold DOES get a click-to-open
 // link, since its content genuinely isn't visible in the one-liner.
 func TestRenderToolCard_ReadFileLargeGetsLink(t *testing.T) {
+	setSpillHome(t)
 	var lines []string
 	for i := 1; i <= 20; i++ {
 		lines = append(lines, fmt.Sprintf("%6d\tline %d", i, i))
@@ -155,6 +156,7 @@ func TestReadFileLineCount(t *testing.T) {
 }
 
 func TestRenderToolCard_TerminalShowsTail(t *testing.T) {
+	setSpillHome(t)
 	// Command output is shown from the tail — the head is the least
 	// informative end (errors and summaries land at the bottom).
 	var lines []string
@@ -447,6 +449,7 @@ func TestRenderToolCard_WebSearchScrapedCarriesNudge(t *testing.T) {
 }
 
 func TestRenderToolCard_WebSearchBackendSurvivesOutputCap(t *testing.T) {
+	setSpillHome(t)
 	// Event consumers get AgentEvent.Output, which the agent loop truncates at
 	// EventToolOutputCap (8 KiB) — reachable with 20 long-snippet results. The
 	// label must survive that, which is why Provider marshals ahead of Results.
