@@ -285,7 +285,7 @@ func buildClient(name, apiKey, baseURL, protocol string, headers map[string]stri
 // speaking the OpenAI protocol. A base URL that is a known vendor's endpoint
 // (as written, or with a trailing "/v1" dropped) gets that vendor's id as its
 // dialect, so a Custom entry pointed at api.deepseek.com behaves like the
-// DeepSeek vendor. A vendor whose id is no dialect constant (xai, glm, …)
+// DeepSeek vendor. A vendor whose id is no dialect constant (xai, minimax, …)
 // thereby keeps the generic shape, exactly as it does as a built-in vendor.
 // Any other URL — a gateway or proxy — gets DialectAuto, which infers the
 // dialect from each request's model id instead of clamping every effort to

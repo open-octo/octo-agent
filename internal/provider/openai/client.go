@@ -114,6 +114,10 @@ const DialectAuto = "auto"
 //     take "max" and which know no thinking toggle.
 //   - qwen: maps to the DashScope shape; qwq is excluded because it is
 //     thinking-only and DashScope rejects enable_thinking:false for it.
+//   - glm: inferred despite GLM also shipping open weights, because GLM's
+//     own API is the common way to reach it behind a gateway and GLM-5.2+
+//     defaults to "max" there — the generic clamp to "high" downgrades it.
+//     A self-hosted GLM behind a Custom endpoint may reject "max".
 //   - gpt-*: not inferred; older gpt-5 releases reject "xhigh".
 func DialectForModel(model string) string {
 	m := strings.ToLower(model)
@@ -298,6 +302,7 @@ func applyGLMReasoning(body *apiRequest, effort string) {
 	case major > 5 || (major == 5 && minor >= 3):
 		// Thinking is forced on: nothing can switch it off, and an explicit
 		// "disabled" is not something these models document accepting.
+		// Generations after 5.x are assumed to keep this shape.
 		switch effort {
 		case "":
 			return

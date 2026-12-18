@@ -403,3 +403,15 @@ func TestGLMVersion(t *testing.T) {
 		}
 	}
 }
+
+// A glm model behind a gateway (DialectAuto) gets the GLM shape end to end.
+func TestAutoDialect_GLM(t *testing.T) {
+	got := captureRequestModel(t, DialectAuto, "glm-5.4", "max", false)
+	if got.ReasoningEffort != "max" || got.Thinking == nil || got.Thinking.Type != "enabled" {
+		t.Errorf("auto glm-5.4 max: effort=%q thinking=%+v, want max + enabled", got.ReasoningEffort, got.Thinking)
+	}
+	off := captureRequestModel(t, DialectAuto, "agent2/glm-5.4", "", false)
+	if off.ReasoningEffort != "" || off.Thinking != nil {
+		t.Errorf("auto glm-5.4 off: effort=%q thinking=%+v, want nothing sent", off.ReasoningEffort, off.Thinking)
+	}
+}

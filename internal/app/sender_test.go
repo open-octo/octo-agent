@@ -575,3 +575,18 @@ func TestBuildClient_CustomEndpointDialect(t *testing.T) {
 		}
 	}
 }
+
+// The built-in glm vendor gets the GLM dialect through its vendor id.
+func TestBuildClient_GLMVendorDialect(t *testing.T) {
+	p, err := buildClient("glm", "test-key", "", "", nil, nil)
+	if err != nil {
+		t.Fatalf("buildClient(glm): %v", err)
+	}
+	oc, ok := p.(*openai.Client)
+	if !ok {
+		t.Fatalf("buildClient(glm) returned %T, want *openai.Client", p)
+	}
+	if oc.Dialect != openai.DialectGLM {
+		t.Errorf("buildClient(glm).Dialect = %q, want %q", oc.Dialect, openai.DialectGLM)
+	}
+}
