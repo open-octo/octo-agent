@@ -559,6 +559,7 @@ func TestBuildClient_CustomEndpointDialect(t *testing.T) {
 		"https://llm-gateway.example.com":                   openai.DialectAuto,
 		"http://localhost:4000/v1":                          openai.DialectAuto,
 		"https://api.minimax.io":                            "minimax",
+		"https://open.bigmodel.cn/api/paas/v4":              openai.DialectGLM,
 	}
 	for base, want := range cases {
 		p, err := buildClient(ProviderCustom, "test-key", base, "openai", nil, nil)
@@ -572,5 +573,20 @@ func TestBuildClient_CustomEndpointDialect(t *testing.T) {
 		if oc.Dialect != want {
 			t.Errorf("buildClient(custom, %q).Dialect = %q, want %q", base, oc.Dialect, want)
 		}
+	}
+}
+
+// The built-in glm vendor gets the GLM dialect through its vendor id.
+func TestBuildClient_GLMVendorDialect(t *testing.T) {
+	p, err := buildClient("glm", "test-key", "", "", nil, nil)
+	if err != nil {
+		t.Fatalf("buildClient(glm): %v", err)
+	}
+	oc, ok := p.(*openai.Client)
+	if !ok {
+		t.Fatalf("buildClient(glm) returned %T, want *openai.Client", p)
+	}
+	if oc.Dialect != openai.DialectGLM {
+		t.Errorf("buildClient(glm).Dialect = %q, want %q", oc.Dialect, openai.DialectGLM)
 	}
 }
