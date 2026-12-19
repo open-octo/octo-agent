@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import * as api from '../../lib/api'
   import { t } from '../../lib/i18n'
+  import { copyText } from '../../lib/clipboard'
   import { showToast } from '../../lib/stores'
   import QrCode from '../ui/QrCode.svelte'
 
@@ -66,12 +67,8 @@
 
   async function copyLink() {
     if (!link) return
-    try {
-      await navigator.clipboard.writeText(link)
-      showToast($t('settings.mobile.copied'), 'success')
-    } catch {
-      showToast('Copy failed', 'error')
-    }
+    if (await copyText(link)) showToast($t('settings.mobile.copied'), 'success')
+    else showToast('Copy failed', 'error')
   }
 </script>
 

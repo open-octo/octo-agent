@@ -4,6 +4,7 @@
   import * as api from '../lib/api'
   import type { LightApp } from '../lib/api'
   import { t, tr } from '../lib/i18n'
+  import { copyText } from '../lib/clipboard'
   import { confirmDialog } from '../lib/confirm'
 
   let apps     = $state<LightApp[]>([])
@@ -108,10 +109,9 @@
   // others once octo is reached through a tunnel or a domain.
   const onLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
 
-  function copyPublicURL(slug: string) {
-    navigator.clipboard.writeText(publicURL(slug))
-      .then(() => showToast(tr('lightapps.public_copied')))
-      .catch(() => showToast(tr('artifacts.copy_failed'), 'error'))
+  async function copyPublicURL(slug: string) {
+    if (await copyText(publicURL(slug))) showToast(tr('lightapps.public_copied'))
+    else showToast(tr('artifacts.copy_failed'), 'error')
   }
 
   async function handleDelete(slug: string, name: string) {
