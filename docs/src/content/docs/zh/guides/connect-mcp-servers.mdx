@@ -106,6 +106,25 @@ header 发送：
 Octo 会请求 Revenue Scout 公布的全部 OAuth 权限范围，其中包括写入权限。请在浏览器中查看所请求的权限，再决定是否授权。
 连接后，可以先让 Octo 读取一条已保存的潜在客户记录或相关证据。
 
+## 示例：Health Vietnam
+
+[Health Vietnam](https://healthvietnam.com/ai-agent)（[GitHub](https://github.com/healthvietnam/healthvietnam.com)）提供一个公开、免认证的 Streamable HTTP MCP 服务，包含 12 个只读工具，涵盖循证医学指南、41 个临床及 WHO 亚太计算器、医疗机构目录与医疗行业职位参考。将下方配置加入 `~/.octo/mcp.json`（无需 API 密钥或 OAuth；显式设置 `User-Agent` 请求头可避免被边缘防火墙误拦截）：
+
+```json
+{
+  "mcpServers": {
+    "health-vietnam": {
+      "url": "https://healthvietnam.com/mcp",
+      "headers": {
+        "User-Agent": "octo-health-vietnam-example/1.0"
+      }
+    }
+  }
+}
+```
+
+连接后，Octo 即可调用 `mcp__health-vietnam__search_medical_guides`、`mcp__health-vietnam__recommend_clinical_tools` 和 `mcp__health-vietnam__calculate_health_metric` 等工具。结果仅供信息参考（不构成医疗诊断或治疗建议），请勿发送个人健康信息（PHI）或个人身份信息（PII）。
+
 ## 协议支持
 
 octo 的 MCP 客户端目前的实现范围：
