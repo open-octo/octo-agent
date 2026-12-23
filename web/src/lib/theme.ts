@@ -24,7 +24,7 @@ const DEFAULT_PACK = 'azure'
 // celestia was retired in favour of ocean, which now ships as a seed theme
 // (internal/server/themes). Mapping it keeps anyone who was using it on a
 // theme rather than dropping them back to the default.
-const RENAMED_PACKS: Record<string, string> = { klook: 'azure', celestia: 'ocean' }
+const RENAMED_PACKS: Record<string, string> = { celestia: 'ocean' }
 
 // The one pack compiled into the app: something has to render before any
 // theme file is read, and that is the default. Every other theme octo ships

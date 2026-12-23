@@ -4,8 +4,8 @@
 
 | 版本号 | 日期 | 修订人 | 描述 |
 |---|---|---|---|
-| 1.0 | 2026-06-12 | roy.lei | 初稿。基于 mruby→WASM→wazero 可行性验证（已落地为下列实现）。 |
-| 1.1 | 2026-06-13 | roy.lei | resume/journal 落地（`internal/workflow/journal.go`）。 |
+| 1.0 | 2026-06-12 | Roy | 初稿。基于 mruby→WASM→wazero 可行性验证（已落地为下列实现）。 |
+| 1.1 | 2026-06-13 | Roy | resume/journal 落地（`internal/workflow/journal.go`）。 |
 
 ## 相关文档
 

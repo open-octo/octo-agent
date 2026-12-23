@@ -103,7 +103,7 @@ summary .group-label .large {
 	color: rgba(0, 0, 0, 0.45);
 }
 
-/* ---------- header search pill (Klook soft grey-blue fill) ---------- */
+/* ---------- header search pill (soft grey-blue fill) ---------- */
 site-search button {
 	background: #e9eef6;
 	border: 0;
@@ -135,7 +135,7 @@ site-search button {
 	border-color: #f0f0f0;
 }
 
-/* CardGrid cards react with color, not elevation (Klook rule). */
+/* CardGrid cards react with color, not elevation. */
 .card {
 	border: 1px solid #f0f0f0;
 	border-radius: 16px;

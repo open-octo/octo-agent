@@ -337,7 +337,7 @@ func TestSelectOption(t *testing.T) {
 
 // TestSameOriginFrame drives an element inside a same-origin iframe via the
 // " >>> " piercing convention (wait, then a trusted click that lands through
-// the computed frame offset). Same-origin as in Klook's admin system.
+// the computed frame offset).
 func TestSameOriginFrame(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()

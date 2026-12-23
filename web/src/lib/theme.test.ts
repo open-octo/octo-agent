@@ -60,11 +60,6 @@ describe('getPack', () => {
     expect(getPack()).toBe('ocean')
   })
 
-  it('reads the pre-rename default id as its current name', () => {
-    localStorage.setItem(KEY, 'klook')
-    expect(getPack()).toBe('azure')
-  })
-
   it('falls back to the default for an id the app no longer ships', () => {
     localStorage.setItem(KEY, 'not-a-pack')
     expect(getPack()).toBe('azure')
@@ -96,10 +91,11 @@ describe('setPack', () => {
     expect(getPack()).toBe('azure')
   })
 
-  it('stores the current id when handed a renamed one', () => {
-    setPack('klook')
-    expect(localStorage.getItem('octo.themePack')).toBe('azure')
-    expect(getPack()).toBe('azure')
+  it('stores the current id when handed a renamed one', async () => {
+    await withOcean()
+    setPack('celestia')
+    expect(localStorage.getItem('octo.themePack')).toBe('ocean')
+    expect(getPack()).toBe('ocean')
   })
 })
 
