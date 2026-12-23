@@ -141,6 +141,25 @@ the same generation twice.
 The server lists its tools even when the key is wrong. If every call returns "Authentication
 required", check the key.
 
+## Example: Health Vietnam
+
+[Health Vietnam](https://healthvietnam.com/ai-agent) ([GitHub](https://github.com/healthvietnam/healthvietnam.com)) exposes a public, zero-auth Streamable HTTP MCP server with 12 read-only tools for evidence-based medical guides, clinical and WHO Asia-Pacific calculators, medical directories, and healthcare career benchmarks. Add the entry below to `~/.octo/mcp.json` (no API key or OAuth required; an explicit `User-Agent` header prevents edge bot filters from rejecting generic HTTP client defaults):
+
+```json
+{
+  "mcpServers": {
+    "health-vietnam": {
+      "url": "https://healthvietnam.com/mcp",
+      "headers": {
+        "User-Agent": "octo-health-vietnam-example/1.0"
+      }
+    }
+  }
+}
+```
+
+Once connected, Octo can call tools such as `mcp__health-vietnam__search_medical_guides`, `mcp__health-vietnam__recommend_clinical_tools`, and `mcp__health-vietnam__calculate_health_metric`. Outputs are informational only (not for diagnosis or treatment) — avoid sending personal health information (PHI) or PII.
+
 ## Protocol support
 
 What octo's MCP client implements today:
