@@ -178,9 +178,9 @@ func TestBailianDialect_ThinkingBudgetByEffort(t *testing.T) {
 	}
 }
 
-// Kimi's reasoning shape is split by model generation: k3 gets a top-level
-// reasoning_effort clamped to its only supported value, "max"; every other
-// kimi model gets DeepSeek's nested toggle (no reasoning_effort).
+// Kimi's reasoning shape is split by model generation: K3 models always reason
+// through top-level reasoning_effort, while other Kimi models use DeepSeek's
+// nested thinking toggle.
 func TestKimiDialect_ModelDependentShape(t *testing.T) {
 	// k2.5 pins that the default branch (any non-k3 kimi model) gets the
 	// nested-toggle shape.
@@ -201,43 +201,48 @@ func TestKimiDialect_ModelDependentShape(t *testing.T) {
 		}
 	})
 
-	t.Run("k3 clamps to reasoning_effort=max", func(t *testing.T) {
-		for _, stream := range []bool{false, true} {
-			got := captureRequestModel(t, DialectKimi, "k3", "low", stream)
-			if got.ReasoningEffort != "max" {
-				t.Errorf("stream=%v: reasoning_effort = %q, want max (k3's only supported value)", stream, got.ReasoningEffort)
-			}
-			if got.Thinking != nil {
-				t.Errorf("stream=%v: thinking = %+v, want omitted (k3 uses reasoning_effort)", stream, got.Thinking)
-			}
-
-			// Off must be explicit: k3 reasons by default when both fields
-			// are omitted, and it accepts the nested toggle for turning off.
-			off := captureRequestModel(t, DialectKimi, "k3", "", stream)
-			if off.ReasoningEffort != "" {
-				t.Errorf("stream=%v: off reasoning_effort = %q, want empty", stream, off.ReasoningEffort)
-			}
-			if off.Thinking == nil || off.Thinking.Type != "disabled" {
-				t.Errorf("stream=%v: off thinking = %+v, want {type: disabled}", stream, off.Thinking)
+	t.Run("k3 and k3.1 support low high max", func(t *testing.T) {
+		efforts := []struct{ in, want string }{
+			{"", "low"},
+			{"low", "low"},
+			{"medium", "high"},
+			{"high", "high"},
+			{"xhigh", "max"},
+			{"max", "max"},
+		}
+		for _, model := range []string{"k3", "kimi-k3.1-pro"} {
+			for _, stream := range []bool{false, true} {
+				for _, tc := range efforts {
+					got := captureRequestModel(t, DialectKimi, model, tc.in, stream)
+					if got.ReasoningEffort != tc.want {
+						t.Errorf("%s stream=%v effort=%q: reasoning_effort = %q, want %q", model, stream, tc.in, got.ReasoningEffort, tc.want)
+					}
+					if got.Thinking != nil {
+						t.Errorf("%s stream=%v effort=%q: thinking = %+v, want omitted", model, stream, tc.in, got.Thinking)
+					}
+				}
 			}
 		}
 	})
 
-	// k3.1 always reasons and 400s on the "disabled" toggle, so "off" is
-	// its lightest effort instead.
-	t.Run("k3.1 off sends reasoning_effort=low", func(t *testing.T) {
+	t.Run("k3.2 flash forwards five levels", func(t *testing.T) {
+		efforts := []struct{ in, want string }{
+			{"", "low"},
+			{"low", "low"},
+			{"medium", "medium"},
+			{"high", "high"},
+			{"xhigh", "xhigh"},
+			{"max", "max"},
+		}
 		for _, stream := range []bool{false, true} {
-			on := captureRequestModel(t, DialectKimi, "kimi-k3.1-pro", "high", stream)
-			if on.ReasoningEffort != "max" {
-				t.Errorf("stream=%v: reasoning_effort = %q, want max", stream, on.ReasoningEffort)
-			}
-
-			off := captureRequestModel(t, DialectKimi, "kimi-k3.1-pro", "", stream)
-			if off.ReasoningEffort != "low" {
-				t.Errorf("stream=%v: off reasoning_effort = %q, want low", stream, off.ReasoningEffort)
-			}
-			if off.Thinking != nil {
-				t.Errorf("stream=%v: off thinking = %+v, want omitted (k3.1 rejects disabled)", stream, off.Thinking)
+			for _, tc := range efforts {
+				got := captureRequestModel(t, DialectKimi, "kimi-k3.2-flash", tc.in, stream)
+				if got.ReasoningEffort != tc.want {
+					t.Errorf("stream=%v effort=%q: reasoning_effort = %q, want %q", stream, tc.in, got.ReasoningEffort, tc.want)
+				}
+				if got.Thinking != nil {
+					t.Errorf("stream=%v effort=%q: thinking = %+v, want omitted", stream, tc.in, got.Thinking)
+				}
 			}
 		}
 	})
@@ -285,6 +290,7 @@ func TestDialectForModel(t *testing.T) {
 		"dashscope/qwen3.7-plus":       DialectBailian,
 		"qwq-plus":                     "",
 		"kimi-k2.5":                    DialectKimi,
+		"kimi-k3.2-flash":              DialectKimi,
 		"k3.1-pro":                     DialectKimi,
 		"glm-5.4":                      DialectGLM,
 		"zai/glm-5.2":                  DialectGLM,
@@ -342,9 +348,9 @@ func TestAutoDialect_OffAndKimi(t *testing.T) {
 	if gen.Thinking != nil || gen.EnableThinking != nil || gen.ReasoningEffort != "" {
 		t.Errorf("unknown off: thinking=%+v enable_thinking=%v effort=%q, want nothing sent", gen.Thinking, gen.EnableThinking, gen.ReasoningEffort)
 	}
-	k3 := captureRequestModel(t, DialectAuto, "k3", "high", false)
-	if k3.ReasoningEffort != "max" {
-		t.Errorf("k3 high: effort=%q, want max (Kimi k3 shape)", k3.ReasoningEffort)
+	kimi := captureRequestModel(t, DialectAuto, "kimi-k3.2-flash", "", false)
+	if kimi.ReasoningEffort != "low" || kimi.Thinking != nil {
+		t.Errorf("kimi off: effort=%q thinking=%+v, want low with no thinking toggle", kimi.ReasoningEffort, kimi.Thinking)
 	}
 }
 

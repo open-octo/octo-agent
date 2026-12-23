@@ -4,7 +4,7 @@
 
 | Version | Date | Author | Description |
 |---|---|---|---|
-| 1.0 | 2026-08-20 | roy.lei (with Claude) | Initial design |
+| 1.0 | 2026-08-20 | Roy (with Claude) | Initial design |
 
 ## Background
 

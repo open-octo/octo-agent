@@ -1117,8 +1117,7 @@ func (p *Page) Upload(ctx context.Context, selector string, files []string) erro
 
 // UploadViaChooser sets files by clicking the control that opens a file chooser
 // (a button or a file input) and intercepting the chooser — handling the common
-// case where there is no persistent <input type=file> to target directly. The
-// real Klook SD upload works this way.
+// case where there is no persistent <input type=file> to target directly.
 func (p *Page) UploadViaChooser(ctx context.Context, selector string, files []string) error {
 	files, err := normalizeUploadFiles(files)
 	if err != nil {

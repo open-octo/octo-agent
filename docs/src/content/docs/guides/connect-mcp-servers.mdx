@@ -114,6 +114,33 @@ Octo requests every OAuth scope that Revenue Scout advertises, including write p
 Review the requested access in your browser before authorizing. Once connected, start by asking Octo
 to read a saved prospect record or its evidence.
 
+## Connect Magic Hour
+
+[Magic Hour](https://magichour.ai) generates and edits images, video, and audio through a
+[remote MCP server](https://docs.magichour.ai/integration/model-context-protocol). Create an API key
+on the [developer page](https://magichour.ai/developer), then add this entry to `~/.octo/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "magic-hour": {
+      "url": "https://mcp.magichour.ai/?profile=core",
+      "headers": { "Authorization": "Bearer <your-magic-hour-api-key>" }
+    }
+  }
+}
+```
+
+`?profile=core` lists a smaller set of common tools. Remove it to list every Magic Hour tool.
+
+Generation tools such as `mcp__magic-hour__generate_image` spend Magic Hour credits and return a
+project id right away. octo stops a tool call after 60 seconds, so ask it to wait with
+`timeout_seconds: 45` and to wait again with the same id until the file is ready. Do not let it start
+the same generation twice.
+
+The server lists its tools even when the key is wrong. If every call returns "Authentication
+required", check the key.
+
 ## Example: Health Vietnam
 
 [Health Vietnam](https://healthvietnam.com/ai-agent) ([GitHub](https://github.com/healthvietnam/healthvietnam.com)) exposes a public, zero-auth Streamable HTTP MCP server with 12 read-only tools for evidence-based medical guides, clinical and WHO Asia-Pacific calculators, medical directories, and healthcare career benchmarks. Add the entry below to `~/.octo/mcp.json` (no API key or OAuth required; an explicit `User-Agent` header prevents edge bot filters from rejecting generic HTTP client defaults):

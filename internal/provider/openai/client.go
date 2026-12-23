@@ -65,13 +65,10 @@ const DialectBailian = "bailian"
 
 // DialectKimi selects Moonshot Kimi's reasoning shape, which is split by
 // model generation rather than uniform across the vendor:
-//   - k3: a top-level reasoning_effort field, but the only value it currently
-//     accepts is "max" — the generic fallback's clamp-to-"high" would send an
-//     unsupported value. Reasoning is on by default, so "off" must be sent
-//     as the nested {type: "disabled"} toggle (which k3 also accepts) —
-//     omitting both fields leaves it reasoning.
-//   - k3.1: always reasons and rejects the "disabled" toggle with a 400, so
-//     "off" is sent as reasoning_effort "low", its lightest level.
+//   - k3 and k3.1: top-level reasoning_effort accepts low/high/max. Thinking
+//     is always on, so medium rounds to high, xhigh to max, and "off" to low.
+//   - k3.2: top-level reasoning_effort accepts low/medium/high/xhigh/max and
+//     forwards our levels unchanged. Thinking is always on, so "off" is low.
 //   - any other kimi model: the same nested {type: "enabled"|"disabled"}
 //     toggle as DeepSeek — no reasoning_effort field.
 //
@@ -215,11 +212,10 @@ type Client struct {
 //     thinking_budget token cap for the effort level (see
 //     bailianThinkingBudget). Its reasoning_effort is not used: it rejects
 //     "max", and on qwen3.7-plus it showed no consistent effect on depth.
-//   - Kimi: model-dependent (see DialectKimi) — k3 gets a top-level
-//     reasoning_effort clamped to its only supported value, "max", or the
-//     nested toggle set to "disabled" when effort is "" (k3.1, which can't
-//     turn reasoning off, gets reasoning_effort "low" instead); every other kimi
-//     model gets the same nested toggle as DeepSeek with no reasoning_effort.
+//   - Kimi: model-dependent (see DialectKimi) — k3/k3.1 use low/high/max and
+//     k3.2 adds medium/xhigh; all K3 models always reason, so "off" maps to
+//     low and no thinking toggle is sent. Every other kimi model gets the
+//     same nested toggle as DeepSeek with no reasoning_effort.
 //   - GLM: model-dependent (see DialectGLM) — the thinking toggle, plus
 //     reasoning_effort on GLM-5.2 (verbatim) and GLM-5.3+ (folded to
 //     low/high/max; thinking cannot be turned off there).
@@ -264,14 +260,7 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 		m := strings.ToLower(body.Model)
 		switch {
 		case strings.Contains(m, "k3"):
-			switch {
-			case effort != "":
-				body.ReasoningEffort = "max"
-			case strings.Contains(m, "k3.1"):
-				body.ReasoningEffort = "low"
-			default:
-				body.Thinking = &apiThinking{Type: "disabled"}
-			}
+			body.ReasoningEffort = kimiReasoningEffort(m, effort)
 		default: // any non-k3 kimi model
 			if effort == "" {
 				body.Thinking = &apiThinking{Type: "disabled"}
@@ -292,6 +281,26 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 		body.Thinking = &apiThinking{Type: "disabled"}
 	} else {
 		body.Thinking = &apiThinking{Type: "enabled"}
+	}
+}
+
+// kimiReasoningEffort maps our effort vocabulary onto the model's supported
+// levels. K3 models always reason, so "off" becomes low instead of a disabled
+// toggle; omitting effort would select the server's much heavier max default.
+func kimiReasoningEffort(model, effort string) string {
+	if strings.Contains(model, "k3.2") {
+		if effort == "" {
+			return "low"
+		}
+		return effort
+	}
+	switch effort {
+	case "", "low":
+		return "low"
+	case "medium", "high":
+		return "high"
+	default: // "xhigh", "max"
+		return "max"
 	}
 }
 

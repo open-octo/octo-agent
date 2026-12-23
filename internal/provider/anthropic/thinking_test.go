@@ -156,14 +156,15 @@ func TestSend_ThinkingBlock_RoundTrips(t *testing.T) {
 // explicit `"thinking":{"type":"disabled"}` with no budget_tokens key (the
 // omitempty must actually drop it), a legacy Claude model gets no thinking key
 // at all, and an adaptive Claude model likewise — it would 400 on "disabled",
-// as would Kimi k3.1, which can't turn thinking off.
+// as would Kimi K3 models, which always reason.
 func TestSendStream_ReasoningOff_WireBody(t *testing.T) {
 	cases := []struct {
 		model        string
 		wantDisabled bool
 	}{
-		{"k3", true},
+		{"k3", false},
 		{"k3.1-pro", false},
+		{"k3.2-flash", false},
 		{"deepseek-flash", true},
 		{"claude-haiku-4-5", false},
 		{"claude-fable-5", false},
