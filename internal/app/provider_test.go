@@ -9,6 +9,16 @@ import (
 	"github.com/open-octo/octo-agent/internal/provider/responses"
 )
 
+func TestVendor_Kimi(t *testing.T) {
+	v := vendorByID("kimi")
+	if v == nil {
+		t.Fatal("kimi not found in registry")
+	}
+	if v.DefaultModel != "kimi-k3.2-flash" {
+		t.Errorf("DefaultModel = %q, want kimi-k3.2-flash", v.DefaultModel)
+	}
+}
+
 func TestVendor_KimiCodingPlan(t *testing.T) {
 	v := vendorByID("kimi-coding-plan")
 	if v == nil {
@@ -269,9 +279,13 @@ func TestVendorModelVision(t *testing.T) {
 		{"deepseek", "deepseek-v4-pro", false, false}, // dropped from the catalogue
 		{"bailian", "qwen3.7-plus", true, true},
 		{"bailian", "qwen3.7-max", false, true}, // text-only flagship
-		{"kimi", "k3", true, true},              // MoonViT multimodal
+		{"kimi", "kimi-k3.2-flash", true, true}, // image/video input
 		{"kimi", "kimi-k3.1-pro", true, true},
+		{"kimi-coding-plan", "k3.2-flash", true, true},
 		{"kimi-coding-plan", "k3.1-pro-highspeed", true, true},
+		{"kimi", "k3", false, false},                         // dropped from the catalogue
+		{"kimi-coding-plan", "k3", false, false},             // dropped from the catalogue
+		{"kimi-coding-plan", "k3-256k", false, false},        // dropped from the catalogue
 		{"kimi", "kimi-k2.6", false, false},                  // dropped from the catalogue
 		{"kimi", "kimi-k2.7-code", false, false},             // dropped from the catalogue
 		{"kimi-coding-plan", "kimi-k2.6", false, false},      // dropped from the catalogue

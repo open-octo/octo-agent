@@ -400,9 +400,9 @@ func applyReasoning(body *apiRequest, model, effort string, budget int) {
 	// Legacy budget_tokens path (older Claude, Kimi-for-coding): triggered by a
 	// positive budget, independent of the effort string.
 	if budget <= 0 {
-		// Kimi k3.1 can't turn thinking off and answers "disabled" with a
-		// 400, so it is left to its server default.
-		if thinksWhenUnspecified(model) && !strings.Contains(strings.ToLower(model), "k3.1") {
+		// Kimi K3 models always think and reject "disabled" with a 400, so
+		// they are left to their server default.
+		if thinksWhenUnspecified(model) && !strings.Contains(strings.ToLower(model), "k3") {
 			body.Thinking = &apiThinking{Type: "disabled"}
 		}
 		return
@@ -415,15 +415,13 @@ func applyReasoning(body *apiRequest, model, effort string, budget int) {
 
 // thinksWhenUnspecified reports whether a backend turns thinking ON when the
 // request omits the thinking field. Claude defaults to off, so omitting is
-// enough. Every non-Claude Anthropic-protocol backend probed so far defaults
-// to on and only stays quiet when told `thinking: {type: "disabled"}`
-// outright: Kimi k3 returned thinking tokens on an omitted field, and
-// DeepSeek's /anthropic endpoint (deepseek-flash) went further — its thinking
-// consumed the whole max_tokens budget and the reply carried no text block at
-// all, so a title call came back empty. "disabled" is a documented value of
-// the Anthropic API, so sending it is safe for any backend claiming
-// compatibility; the model name is the only signal this layer has for
-// telling Claude from the rest.
+// enough. Most non-Claude Anthropic-protocol backends probed so far default to
+// on and stay quiet only when told `thinking: {type: "disabled"}` outright:
+// Kimi-for-coding behaves this way, and DeepSeek's /anthropic endpoint
+// (deepseek-flash) went further — its thinking consumed the whole max_tokens
+// budget and the reply carried no text block at all, so a title call came back
+// empty. Kimi K3 also defaults to on but rejects "disabled"; applyReasoning
+// excludes that family before using this predicate.
 func thinksWhenUnspecified(model string) bool {
 	return !strings.Contains(strings.ToLower(model), "claude")
 }
