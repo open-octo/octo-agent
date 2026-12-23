@@ -197,10 +197,10 @@ var Registry = []Vendor{
 		Protocol:       "openai",
 		API:            "openai-completions",
 		DefaultBaseURL: "https://api.moonshot.cn",
-		DefaultModel:   "k3",
-		// Kimi's k3 is natively multimodal (image input via MoonViT).
+		DefaultModel:   "kimi-k3.2-flash",
+		// K3.2 Flash is natively multimodal (image and video input).
 		Models: []VendorModel{
-			{ID: "k3", Vision: true},
+			{ID: "kimi-k3.2-flash", Vision: true},
 			{ID: "kimi-k3.1-pro", Vision: true},
 			{ID: "kimi-k3.1-pro-highspeed", Vision: true},
 		},
@@ -221,10 +221,9 @@ var Registry = []Vendor{
 		Models: []VendorModel{
 			{ID: "kimi-for-coding", Vision: true},
 			{ID: "kimi-for-coding-highspeed", Vision: true},
+			{ID: "k3.2-flash", Vision: true},
 			{ID: "k3.1-pro", Vision: true},
 			{ID: "k3.1-pro-highspeed", Vision: true},
-			{ID: "k3", Vision: true},
-			{ID: "k3-256k", Vision: true},
 		},
 		APIKeyEnvVar: "MOONSHOT_API_KEY",
 		WebsiteURL:   "https://platform.moonshot.cn/console/api-keys",

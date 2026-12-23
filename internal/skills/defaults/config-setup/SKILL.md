@@ -268,7 +268,7 @@ the server-wide default again. You cannot switch while a turn is running.
 
 ```
 PATCH /api/sessions/{id}/model
-{"model_id": "Kimi::k3-256k"}
+{"model_id": "Kimi::k3.2-flash"}
 ```
 
 Use `default` as the `model_id` to unbind the session from a specific endpoint

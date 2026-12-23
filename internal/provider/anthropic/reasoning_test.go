@@ -72,11 +72,11 @@ func TestApplyReasoning_Off(t *testing.T) {
 	}
 }
 
-// Effort off on a non-Claude backend must say so explicitly: Kimi and
-// DeepSeek's Anthropic-protocol endpoints turn thinking on when the field is
-// omitted, so an absent field is not "off" there.
+// Effort off on a non-Claude backend must say so explicitly unless the model
+// always reasons. Kimi-for-coding and DeepSeek turn thinking on when the field
+// is omitted, so an absent field is not "off" there.
 func TestApplyReasoning_OffNonClaudeSendsDisabled(t *testing.T) {
-	for _, model := range []string{"kimi-for-coding", "k3", "kimi-k2.7", "deepseek-flash", "deepseek-reasoner"} {
+	for _, model := range []string{"kimi-for-coding", "kimi-k2.7", "deepseek-flash", "deepseek-reasoner"} {
 		b := apiRequest{MaxTokens: 4096}
 		applyReasoning(&b, model, "", 0)
 		if b.Thinking == nil || b.Thinking.Type != "disabled" || b.Thinking.BudgetTokens != 0 {
@@ -87,6 +87,16 @@ func TestApplyReasoning_OffNonClaudeSendsDisabled(t *testing.T) {
 		}
 		if b.MaxTokens != 4096 {
 			t.Errorf("%s off: MaxTokens = %d, want untouched 4096", model, b.MaxTokens)
+		}
+	}
+}
+
+func TestApplyReasoning_OffKimiK3OmitsDisabled(t *testing.T) {
+	for _, model := range []string{"k3", "k3.1-pro", "k3.2-flash"} {
+		b := apiRequest{MaxTokens: 4096}
+		applyReasoning(&b, model, "", 0)
+		if b.Thinking != nil {
+			t.Errorf("%s off: Thinking=%+v, want omitted (K3 always reasons)", model, b.Thinking)
 		}
 	}
 }

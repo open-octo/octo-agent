@@ -97,6 +97,11 @@ func TestContextWindow(t *testing.T) {
 	if got := contextWindow("k3"); got != 1_000_000 {
 		t.Errorf("k3 window = %d, want 1000000", got)
 	}
+	for _, model := range []string{"kimi-k3.2-flash", "k3.2-flash"} {
+		if got := contextWindow(model); got != 1_000_000 {
+			t.Errorf("%s window = %d, want 1000000", model, got)
+		}
+	}
 	if got := contextWindow("k3-256k"); got != 256_000 {
 		t.Errorf("k3-256k window = %d, want 256000", got)
 	}
