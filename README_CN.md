@@ -201,11 +201,6 @@ octo config                # 不碰浏览器，在终端里配 provider
 ## 社区与交流
 
 - **Bug / 功能建议** —— [GitHub Issues](https://github.com/open-octo/octo-agent/issues)
-- **微信交流群** —— 扫码添加个人微信，备注 `octo` 拉你进群，聊使用心得、提需求、围观 roadmap：
-
-<p align="left">
-  <img src="docs/assets/wechat.jpg" alt="octo-agent 微信二维码" width="200">
-</p>
 
 ## 开发
 
@@ -223,25 +218,6 @@ octo 已发布 **1.0 稳定版**，TUI、CLI、Web UI、桌面端、IM 桥接、
 ## 致谢与前人工作
 
 octo 站在两个项目的肩膀上，这点不遮掩：**[Claude Code](https://code.claude.com)** —— agent 循环、工具集、SKILL.md 格式和整体 harness 行为塑造了 octo 的内部设计；**[OpenClacky](https://github.com/clacky-ai/openclacky)** —— octo 的 UI 与交互设计有很大一部分受它启发。有 bug 或者设计得不好的地方，都算 octo 自己的。
-
-## 贡献者
-
-感谢每一位为 octo 做出贡献的人：
-
-<!-- 这里刻意手写而不是用 contrib.rocks 生成的整图：那张图要过 GitHub 的 camo
-     代理，各边缘节点缓存不一致，同一时间不同访客看到的人数可能不一样，新贡献者
-     被漏掉多久也没有上限。少写一个人比手动维护更糟。新增贡献者时在这里加一行。 -->
-<p>
-  <a href="https://github.com/Leihb"><img src="https://avatars.githubusercontent.com/u/28055438?v=4&s=64" width="64" height="64" alt="Leihb" title="Leihb" /></a>
-  <a href="https://github.com/eternalweightlessness"><img src="https://avatars.githubusercontent.com/u/210714574?v=4&s=64" width="64" height="64" alt="eternalweightlessness" title="eternalweightlessness" /></a>
-  <a href="https://github.com/kunyuanhe-sudo"><img src="https://avatars.githubusercontent.com/u/292632541?v=4&s=64" width="64" height="64" alt="kunyuanhe-sudo" title="kunyuanhe-sudo" /></a>
-  <a href="https://github.com/linauror"><img src="https://avatars.githubusercontent.com/u/3039051?v=4&s=64" width="64" height="64" alt="linauror" title="linauror" /></a>
-  <a href="https://github.com/yafoo"><img src="https://avatars.githubusercontent.com/u/28701924?v=4&s=64" width="64" height="64" alt="yafoo" title="yafoo" /></a>
-  <a href="https://github.com/woodcoal"><img src="https://avatars.githubusercontent.com/u/70026047?v=4&s=64" width="64" height="64" alt="woodcoal" title="woodcoal" /></a>
-  <a href="https://github.com/dolimcom"><img src="https://avatars.githubusercontent.com/u/192516512?v=4&s=64" width="64" height="64" alt="dolimcom" title="dolimcom" /></a>
-</p>
-
-完整记录见 [contributors 图表](https://github.com/open-octo/octo-agent/graphs/contributors)。
 
 ## 许可
 
