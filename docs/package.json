@@ -15,6 +15,7 @@
     "sharp": "^0.35.5"
   },
   "overrides": {
-    "css-what": "^8.1.0"
+    "css-what": "^8.1.0",
+    "domutils": "^4.1.0"
   }
 }
