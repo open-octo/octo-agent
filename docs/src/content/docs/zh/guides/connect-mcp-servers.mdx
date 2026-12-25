@@ -130,6 +130,30 @@ Octo 会请求 Revenue Scout 公布的全部 OAuth 权限范围，其中包括�
 
 即使密钥错误，服务也会列出工具。如果每次调用都返回 "Authentication required"，请检查密钥。
 
+## 接入 MartLLM
+
+[MartLLM](https://martllm.com/docs/mcp?ref=agent:octo-agent) 通过远程 MCP 服务，用一个账户调用多种模型生成图片、视频、音乐和语音。
+在[控制台](https://martllm.com/signup?ref=agent:octo-agent&next=/dashboard/keys)创建 API 密钥，然后把下面的条目加到
+`~/.octo/mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "martllm": {
+      "url": "https://api.martllm.com/mcp",
+      "headers": { "Authorization": "Bearer <your-martllm-api-key>" }
+    }
+  }
+}
+```
+
+生成类工具从 MartLLM 预付余额扣费。可以先让 Octo 用 `mcp__martllm__quote` 报价，它不生成任何内容、也不扣费。
+`mcp__martllm__generate_image` 直接返回图片链接。`mcp__martllm__start_video` 和 `mcp__martllm__start_music` 会立即返回任务 ID；
+octo 会在 60 秒后终止一次工具调用，所以请让它用 `timeout_seconds: 45` 调用 `mcp__martllm__wait_job`，`done` 为 false 时用同一个 ID 继续等待。
+不要让它重复提交同一个视频。
+
+密钥错误时第一个请求就会返回 401，所以添加条目后马上出现连接错误，通常是密钥的问题。
+
 ## 示例：Health Vietnam
 
 [Health Vietnam](https://healthvietnam.com/ai-agent)（[GitHub](https://github.com/healthvietnam/healthvietnam.com)）提供一个公开、免认证的 Streamable HTTP MCP 服务，包含 12 个只读工具，涵盖循证医学指南、临床及 WHO 亚太计算器、医疗机构目录与医疗行业职位参考。将下方配置加入 `~/.octo/mcp.json`（无需 API 密钥或 OAuth；显式设置 `User-Agent` 请求头可避免被边缘防火墙误拦截）：

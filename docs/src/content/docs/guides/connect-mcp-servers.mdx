@@ -141,6 +141,34 @@ the same generation twice.
 The server lists its tools even when the key is wrong. If every call returns "Authentication
 required", check the key.
 
+## Connect MartLLM
+
+[MartLLM](https://martllm.com/docs/mcp?ref=agent:octo-agent) makes images, video, music and speech
+with many models from one account, through a remote MCP server. Create an API key in the
+[dashboard](https://martllm.com/signup?ref=agent:octo-agent&next=/dashboard/keys), then add this
+entry to `~/.octo/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "martllm": {
+      "url": "https://api.martllm.com/mcp",
+      "headers": { "Authorization": "Bearer <your-martllm-api-key>" }
+    }
+  }
+}
+```
+
+Generation tools spend from your prepaid MartLLM balance. Ask Octo to price a request with
+`mcp__martllm__quote` first: it makes nothing and spends nothing. `mcp__martllm__generate_image`
+returns the picture links directly. `mcp__martllm__start_video` and `mcp__martllm__start_music`
+return a job id right away; octo stops a tool call after 60 seconds, so ask it to call
+`mcp__martllm__wait_job` with `timeout_seconds: 45` and to call it again with the same id while
+`done` is false. Do not let it start the same video twice.
+
+A wrong key answers 401 on the first request, so a connection error right after adding the entry
+usually means the key.
+
 ## Example: Health Vietnam
 
 [Health Vietnam](https://healthvietnam.com/ai-agent) ([GitHub](https://github.com/healthvietnam/healthvietnam.com)) exposes a public, zero-auth Streamable HTTP MCP server with 12 read-only tools for evidence-based medical guides, clinical and WHO Asia-Pacific calculators, medical directories, and healthcare career benchmarks. Add the entry below to `~/.octo/mcp.json` (no API key or OAuth required; an explicit `User-Agent` header prevents edge bot filters from rejecting generic HTTP client defaults):
