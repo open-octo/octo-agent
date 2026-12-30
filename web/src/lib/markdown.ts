@@ -5,6 +5,7 @@ import DOMPurify from "dompurify"
 // module having been imported first.
 import hljs from "./highlight"
 import { MERMAID_BLOCK_CLASS } from "./mermaid"
+import { copyText } from "./clipboard"
 
 export function escapeHtml(s: string): string {
   return s
@@ -203,9 +204,11 @@ export function setupCopyButtons(el: HTMLElement): { destroy: () => void } {
     const block = btn.closest(".code-block")
     const code = block?.querySelector("pre code")
     const content = code?.textContent ?? ""
-    navigator.clipboard.writeText(content).then(() => {
+    // copyText falls back to execCommand when navigator.clipboard is missing
+    // (plain-HTTP LAN serve) or denied, and reports failure instead of throwing.
+    void copyText(content).then((ok) => {
       const original = btn.textContent
-      btn.textContent = "Copied!"
+      btn.textContent = ok ? "Copied!" : "Copy failed"
       setTimeout(() => {
         btn.textContent = original
       }, 1500)
@@ -213,4 +216,10 @@ export function setupCopyButtons(el: HTMLElement): { destroy: () => void } {
   }
   el.addEventListener("click", onClick)
   return { destroy: () => el.removeEventListener("click", onClick) }
+}
+
+// Svelte action wrapper around setupCopyButtons for components that render
+// {@html renderMarkdown(...)} directly (mobile chat, etc.).
+export function copyButtonsAction(el: HTMLElement) {
+  return setupCopyButtons(el)
 }

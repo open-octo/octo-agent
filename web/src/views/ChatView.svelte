@@ -82,6 +82,7 @@
   import { observeArtifact, resetArtifacts, ARTIFACT_ORIGIN_SANDBOX, themeRev } from '../lib/artifacts'
   import { registerLaIframe, unregisterLaIframe, ensureLightAppStorage, lightappStorageReady } from '../lib/laStorage'
   import { renderMarkdown, escapeHtml, setupCopyButtons } from '../lib/markdown'
+  import { copyText } from '../lib/clipboard'
   import { setupMermaid } from '../lib/mermaid'
   import { applyToolToggle, buildExportConversation, buildExportMarkdown, exportConversationStyles, hasRenderableTurn } from '../lib/exportTranscript'
   import { t, tr, pickLocalized } from '../lib/i18n'
@@ -1819,6 +1820,11 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
     return { destroy: () => { copy.destroy(); mermaid.destroy() } }
   }
 
+  async function copyMessage(content: string) {
+    if (await copyText(content)) showToast(tr('chat.copied'))
+    else showToast(tr('tools.copy_failed'), 'error')
+  }
+
   // ── throttled markdown rendering while streaming ────────────────────────────
   // marked.parse() re-parses the ENTIRE accumulated text on every delta, which
   // is O(n²) over the life of a long streamed reply and shows up as visible
@@ -3086,7 +3092,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
                           <iconify-icon icon="ant-design:edit-outlined" width="13"></iconify-icon>
                         </button>
                       {/if}
-                      <button class="action-btn" title={$t('chat.copy')} onclick={() => navigator.clipboard.writeText(msg.content)}>
+                      <button class="action-btn" title={$t('chat.copy')} onclick={() => copyMessage(msg.content)}>
                         <iconify-icon icon="ant-design:copy-outlined" width="13"></iconify-icon>
                       </button>
                     </div>
@@ -3208,7 +3214,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
                           <iconify-icon icon="lucide:git-branch" width="14"></iconify-icon>
                         </button>
                       {/if}
-                      <button class="action-btn" title={$t('chat.copy')} onclick={() => navigator.clipboard.writeText(msg.content)}>
+                      <button class="action-btn" title={$t('chat.copy')} onclick={() => copyMessage(msg.content)}>
                         <iconify-icon icon="ant-design:copy-outlined" width="14"></iconify-icon>
                       </button>
                     </div>

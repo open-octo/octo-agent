@@ -1,5 +1,6 @@
 import { get } from 'svelte/store'
 import { nativeShell } from './stores'
+import { copyText } from './clipboard'
 import { tr } from './i18n'
 import * as api from './api'
 import type { Artifact } from './types'
@@ -7,10 +8,9 @@ import type { Artifact } from './types'
 // Shared by ArtifactsPanel and ArtifactModal — both render the same artifact
 // actions (copy to clipboard, download file). Kept in one place so clipboard
 // behavior (e.g. #1109's .catch fallback) only needs to be adjusted once.
-export function copyArtifact(code: string, showToast: (msg: string, type?: string) => void) {
-  navigator.clipboard.writeText(code ?? '')
-    .then(() => showToast(tr('artifacts.copied')))
-    .catch(() => showToast(tr('artifacts.copy_failed'), 'error'))
+export async function copyArtifact(code: string, showToast: (msg: string, type?: string) => void) {
+  if (await copyText(code ?? '')) showToast(tr('artifacts.copied'))
+  else showToast(tr('artifacts.copy_failed'), 'error')
 }
 
 // Saves the artifact to disk. Text kinds carry their whole body in `code`; an

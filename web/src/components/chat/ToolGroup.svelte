@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t, tr } from '../../lib/i18n'
+  import { copyText } from '../../lib/clipboard'
   import { activeSessionId, showToast, agentRunTrails } from '../../lib/stores'
   import type { SubAgentState, WorkflowTrailState } from '../../lib/stores'
   import { ws } from '../../lib/ws'
@@ -20,10 +21,7 @@
   const copyTimers: Record<string, ReturnType<typeof setTimeout>> = {}
 
   async function copyCommand(cmd: string, toolId: string) {
-    try {
-      await navigator.clipboard.writeText(cmd)
-    } catch {
-      // Undefined outside a secure context (plain-HTTP LAN serve), or denied.
+    if (!(await copyText(cmd))) {
       showToast(tr('tools.copy_failed'), 'error')
       return
     }
