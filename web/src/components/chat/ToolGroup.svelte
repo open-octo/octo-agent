@@ -49,9 +49,15 @@
   // Accepts optional `tools` + `streaming` props for real data;
   // falls back to static prototype content when called without props.
 
-  let { tools = null, streaming: groupStreaming = false }: {
+  // deferClosed keeps the body of a closed card out of the DOM until the card
+  // is first opened. Native <details> renders its children even when closed,
+  // so a long replayed transcript otherwise builds every tool's output (and
+  // runs prettyResult's JSON parse) up front. Pass false to render bodies
+  // eagerly (tests that assert on closed-card markup).
+  let { tools = null, streaming: groupStreaming = false, deferClosed = true }: {
     tools?: any[] | null,
     streaming?: boolean,
+    deferClosed?: boolean,
   } = $props()
 
   // Trails claimed by agent_id / run_id from the tool result's ui_payload —
@@ -514,7 +520,9 @@
            ellipsizes it. `title` surfaces the whole thing despite the
            truncation; the header itself is click-to-fold, not selectable. -->
       {@const argText = tool.summary || (tool.args ? argSummary(tool.name, tool.args) : '')}
-      <details open={toolOpenState(toolOpen, tool, lastId, anyRunning) || !!pinnedIds[tool.id]} ontoggle={(e) => onToggle(tool, lastId, anyRunning, (e.currentTarget as HTMLDetailsElement).open)} class="tool-item">
+      {@const isOpen = toolOpenState(toolOpen, tool, lastId, anyRunning) || !!pinnedIds[tool.id]}
+      {@const showBody = !deferClosed || isOpen}
+      <details open={isOpen} ontoggle={(e) => onToggle(tool, lastId, anyRunning, (e.currentTarget as HTMLDetailsElement).open)} class="tool-item">
         <summary class="tool-summary">
           <iconify-icon icon="lucide:chevron-right" width="13" class="chev" style="color:var(--text-tertiary)"></iconify-icon>
           <span class="tool-well" class:accent={tool.name === 'edit_file' || tool.name === 'write_file'}>
@@ -568,6 +576,7 @@
           </span>
         </summary>
 
+        {#if showBody}
         <div class="tool-body"><div class="tool-body-inner">
         {#if cmdText}
           <!-- The command, in full, above whichever body follows: wrapped
@@ -754,6 +763,7 @@
           <pre class="tool-output">{prettyResult(tool.result)}</pre>
         {/if}
         </div></div>
+        {/if}
       </details>
     {/each}
   </div>

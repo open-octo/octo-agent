@@ -7,7 +7,7 @@
 // Render-level coverage is possible because vitest.config.ts sets
 // resolve.conditions: ['browser'] — see src/lib/genui/components.test.ts.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mount, unmount } from 'svelte'
+import { mount, unmount, flushSync } from 'svelte'
 import { get } from 'svelte/store'
 import ToolGroup from './ToolGroup.svelte'
 import { toasts } from '../../lib/stores'
@@ -35,8 +35,11 @@ function tool(over: Record<string, unknown> = {}) {
   }
 }
 
-function render(tools: Record<string, unknown>[]) {
-  app = mount(ToolGroup, { target, props: { tools } })
+function render(tools: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
+  // deferClosed: false keeps the old eager-body markup so the existing
+  // assertions on closed-card content stay meaningful; the lazy path has its
+  // own tests at the bottom of this file.
+  app = mount(ToolGroup, { target, props: { tools, deferClosed: false, ...extra } })
   return target
 }
 
@@ -314,5 +317,24 @@ describe('MCP progress lines', () => {
     const el = render([mcp({ stdout: ['Compiling 3 files'], result: 'exit 0' })])
     expect(el.querySelector('.terminal-output')).toBeNull()
     expect(el.querySelector('.tool-output')?.textContent).toContain('exit 0')
+  })
+})
+
+describe('deferred body rendering', () => {
+  it('keeps a closed card body out of the DOM until opened', () => {
+    app = mount(ToolGroup, { target, props: { tools: [tool({ stdout: ['only after open'] })] } })
+    expect(target.querySelector('.terminal-output')).toBeNull()
+    const details = target.querySelector('details.tool-item') as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    flushSync(() => {
+      details.open = true
+      details.dispatchEvent(new Event('toggle'))
+    })
+    expect(target.querySelector('.terminal-output')?.textContent).toContain('only after open')
+  })
+
+  it('renders an error card body immediately (errors default open)', () => {
+    app = mount(ToolGroup, { target, props: { tools: [tool({ error: 'boom' })] } })
+    expect(target.querySelector('.error-output')?.textContent).toContain('boom')
   })
 })

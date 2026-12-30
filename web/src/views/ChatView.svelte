@@ -94,6 +94,7 @@
   import { anchorBgTasks } from '../lib/bgTaskAnchor'
   import DOMPurify from 'dompurify'
   import ToolGroup from '../components/chat/ToolGroup.svelte'
+  import ThinkBlock from '../components/chat/ThinkBlock.svelte'
   import SubAgentsCard from '../components/chat/SubAgentsCard.svelte'
   import ServerToolCard from '../components/chat/ServerToolCard.svelte'
   import WorkflowsCard from '../components/chat/WorkflowsCard.svelte'
@@ -1813,6 +1814,8 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
   })
 
   // ── markdown copy buttons + mermaid diagrams setup ─────────────────────────
+  // ThinkBlock.svelte owns the lazy rendering of reasoning blocks; the chat
+  // view only imports it below.
   function setupAssistantEl(el: HTMLElement) {
     const copy = setupCopyButtons(el)
     const mermaid = setupMermaid(el)
@@ -3136,16 +3139,9 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
                     </details>
                   {/if}
 
-                  <!-- Thoughts / reasoning block -->
+                  <!-- Thoughts / reasoning block (body rendered lazily on first open) -->
                   {#if msg.thinking && showReasoning}
-                    <details class="think-block">
-                      <summary class="think-summary">
-                        <iconify-icon icon="ant-design:bulb-outlined" width="13"></iconify-icon>
-                        <span>{$t('chat.thoughts')}</span>
-                        <iconify-icon icon="lucide:chevron-right" width="13" class="think-chev"></iconify-icon>
-                      </summary>
-                      <div class="think-body" use:setupAssistantEl>{@html renderMarkdown(msg.thinking)}</div>
-                    </details>
+                    <ThinkBlock text={msg.thinking} />
                   {/if}
 
                   <!-- Rendered markdown / inline octo-ui content. A message with
@@ -3222,14 +3218,7 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
               <div class="msg-agent fadein">
                 {@render agentMeta(i === 0 || msgs[i - 1]?.type === 'user', msg.createdAt)}
                 <div class="agent-content">
-                  <details class="think-block">
-                    <summary class="think-summary">
-                      <iconify-icon icon="ant-design:bulb-outlined" width="13"></iconify-icon>
-                      <span>{$t('chat.thoughts')}</span>
-                      <iconify-icon icon="lucide:chevron-right" width="13" class="think-chev"></iconify-icon>
-                    </summary>
-                    <div class="think-body" use:setupAssistantEl>{@html renderMarkdown(msg.thinking)}</div>
-                  </details>
+                  <ThinkBlock text={msg.thinking} />
                 </div>
               </div>
 
