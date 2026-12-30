@@ -984,6 +984,10 @@ func TestRunChat_ResumedPlainSession_NoWarning(t *testing.T) {
 // "<endpoint>::<model>" binding) resumes on that binding; a plain session
 // falls back to its bare wire model.
 func TestResumeModelRef(t *testing.T) {
+	// SetModelConfig persists the session — keep it out of the real home so a
+	// test run cannot leave a ghost "*Octo Agent" row in ~/.octo/sessions.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
 	sess := agent.NewSession("deepseek-v4-flash", "")
 	if got := resumeModelRef(sess); got != "deepseek-v4-flash" {
 		t.Errorf("bare session ref = %q, want deepseek-v4-flash", got)
