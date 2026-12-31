@@ -135,7 +135,7 @@ func TestGenericEndpoint_SendsMaxVerbatim(t *testing.T) {
 func TestCustomEndpoint_DoesNotInferVendorDialect(t *testing.T) {
 	resetEffortCaps()
 	t.Cleanup(resetEffortCaps)
-	for _, model := range []string{"deepseek-v4-pro", "glm-5.4", "qwen3.7-plus", "k3", "zai/glm-5.2"} {
+	for _, model := range []string{"deepseek-v4-pro", "deepseek-v4.1-flash-abliterated", "glm-5.4", "glm-5.4-abliterated", "qwen3.7-plus", "qwen4-35b-abliterated", "k3", "kimi-k3.1-pro-abliterated", "zai/glm-5.2"} {
 		rec := &effortRecorder{}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)

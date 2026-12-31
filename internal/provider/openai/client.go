@@ -91,16 +91,61 @@ const DialectKimi = "kimi"
 // https://docs.z.ai/guides/capabilities/thinking-mode.
 const DialectGLM = "glm"
 
-// Custom endpoints never get a dialect, even when their base URL or model id
-// matches a known vendor: a Custom URL usually fronts several upstreams under
-// one model name (or the user deliberately routes around the vendor's own
-// entry), so neither the URL nor the model id safely identifies how the
-// upstream wants reasoning shaped. They use the generic shape instead: the
-// requested effort is forwarded verbatim and stepped down at request time only
-// if the upstream rejects it (see negotiateReasoning). A vendor whose protocol
-// needs special shaping (OpenRouter's nested object, DashScope's
-// enable_thinking, …) should be configured through its built-in vendor entry,
-// which keeps its dialect.
+// DialectGeneric selects the generic OpenAI-compatible shape: no vendor
+// fields, reasoning_effort forwarded verbatim, and Send/SendStream step the
+// effort down if the upstream rejects it (see negotiateReasoning). Custom
+// endpoints default to this; callers that still want model-id inference can
+// opt into DialectAuto explicitly.
+const DialectGeneric = "generic"
+
+// DialectAuto picks the dialect per request from the model id (see
+// DialectForModel). It used to be the default for Custom endpoints; it stays
+// available as an explicit opt-in, but is no longer selected automatically:
+// on a gateway a model id is a weak signal (abliterated or renamed models are
+// common) and a wrong guess sends the wrong wire shape.
+const DialectAuto = "auto"
+
+// DialectForModel infers a reasoning dialect from a model id, or "" when the
+// id names no known family. A routing prefix ("deepseek/", "dashscope/") is
+// ignored. Only used under DialectAuto: a vendor's own endpoint decides the
+// request shape, not the model (DashScope serves deepseek-r1 with its
+// enable_thinking shape).
+//
+// Deliberately narrow, since a wrong guess sends fields the upstream may
+// reject where the generic shape would have worked:
+//   - deepseek: open-weight R1 / distill builds are excluded — they are
+//     usually self-hosted (vLLM, Ollama), whose reasoning_effort does not
+//     take "max" and which know no thinking toggle.
+//   - qwen: maps to the DashScope shape; qwq is excluded because it is
+//     thinking-only and DashScope rejects enable_thinking:false for it.
+//   - glm: inferred despite GLM also shipping open weights, because GLM's
+//     API takes the nested thinking toggle and GLM-5.3+ only accepts
+//     low/high/max, which the dialect folds our levels onto. A self-hosted GLM
+//     behind a Custom endpoint may reject "max".
+//   - gpt-*: not inferred — the generic shape forwards the effort verbatim
+//     and negotiates on rejection, which handles version-dependent gpt
+//     acceptance without a table; a fixed dialect here would send "xhigh"
+//     that older gpt-5 releases reject.
+func DialectForModel(model string) string {
+	m := strings.ToLower(model)
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	switch {
+	case strings.Contains(m, "deepseek"):
+		if strings.Contains(m, "r1") || strings.Contains(m, "distill") {
+			return ""
+		}
+		return DialectDeepSeek
+	case strings.HasPrefix(m, "qwen"):
+		return DialectBailian
+	case strings.HasPrefix(m, "kimi"), strings.HasPrefix(m, "k3"):
+		return DialectKimi
+	case strings.HasPrefix(m, "glm-"):
+		return DialectGLM
+	}
+	return ""
+}
 
 // DefaultStreamIdleTimeout bounds how long a streaming response may go silent
 // (no bytes received) before SendStream aborts it as a stall. Chat Completions
@@ -158,12 +203,21 @@ type Client struct {
 	Headers map[string]string
 }
 
-// shapesReasoning reports whether c.Dialect is a known dialect that shapes
-// the request itself (see applyReasoning). Anything else — "" for Custom
-// endpoints or an unrecognised vendor id such as "xai" — takes the generic
-// shape, which forwards the effort verbatim and negotiates at request time.
-func (c *Client) shapesReasoning() bool {
-	switch c.Dialect {
+// reasoningDialect resolves the client's Dialect for this model: DialectAuto
+// infers it from the model id per request; every other value is returned as is.
+func (c *Client) reasoningDialect(model string) string {
+	if c.Dialect == DialectAuto {
+		return DialectForModel(model)
+	}
+	return c.Dialect
+}
+
+// shapesReasoning reports whether the resolved dialect shapes the request
+// itself (see applyReasoning). Anything else — DialectGeneric, "" or an
+// unrecognised vendor id — takes the generic shape, which forwards the effort
+// verbatim and negotiates at request time.
+func (c *Client) shapesReasoning(model string) bool {
+	switch c.reasoningDialect(model) {
 	case DialectDeepSeek, DialectOpenAI, DialectOpenRouter, DialectBailian, DialectGLM, DialectKimi:
 		return true
 	}
@@ -196,12 +250,13 @@ func (c *Client) shapesReasoning() bool {
 //   - GLM: model-dependent (see DialectGLM) — the thinking toggle, plus
 //     reasoning_effort on GLM-5.2 (verbatim) and GLM-5.3+ (folded to
 //     low/high/max; thinking cannot be turned off there).
-//   - Generic OpenAI-compatible (any client with Dialect == "", including all
-//     Custom endpoints): forwards the effort verbatim (including "xhigh" and
-//     "max"); Send/SendStream step down the effort ladder if the upstream
-//     rejects the value (see negotiateReasoning). "thinking" is never sent.
+//   - Generic OpenAI-compatible (DialectGeneric, an empty Dialect, or an
+//     unrecognised vendor id, including all Custom endpoints): forwards the
+//     effort verbatim (including "xhigh" and "max"); Send/SendStream step down
+//     the effort ladder if the upstream rejects the value (see
+//     negotiateReasoning). "thinking" is never sent.
 func (c *Client) applyReasoning(body *apiRequest, effort string) {
-	switch c.Dialect {
+	switch c.reasoningDialect(body.Model) {
 	case DialectDeepSeek:
 		// fall through to the toggle logic below.
 	case DialectOpenAI:
@@ -240,6 +295,9 @@ func (c *Client) applyReasoning(body *apiRequest, effort string) {
 				body.Thinking = &apiThinking{Type: "enabled"}
 			}
 		}
+		return
+	case DialectGeneric:
+		body.ReasoningEffort = effort
 		return
 	default:
 		body.ReasoningEffort = effort

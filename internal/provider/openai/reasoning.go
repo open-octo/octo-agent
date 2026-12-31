@@ -106,6 +106,7 @@ func rememberEffortCap(session, endpointURL, model, effort string) {
 type httpError struct {
 	status  int
 	errType string
+	param   string // upstream apiError param; the field the request was rejected on
 	message string // upstream apiError message; empty when the body is not a JSON apiError
 	raw     string // raw body, used when message is empty
 }
@@ -124,15 +125,16 @@ func newHTTPError(status int, body []byte) *httpError {
 	var apiErr apiError
 	if jerr := json.Unmarshal(body, &apiErr); jerr == nil && apiErr.Error.Message != "" {
 		e.errType = apiErr.Error.Type
+		e.param = apiErr.Error.Param
 		e.message = apiErr.Error.Message
 	}
 	return e
 }
 
 // isEffortRejection reports whether err is an upstream 400/422 rejecting the
-// reasoning-effort value. Servers name the field (reasoning_effort,
-// reasoning.effort) or at least the word "effort" in that error; unrelated
-// request errors are left alone.
+// reasoning-effort value. A structured error names the field in `param`; older
+// or unstructured backends only name it (or the word "effort") in the message.
+// Unrelated request errors are left alone.
 func isEffortRejection(err error) bool {
 	var he *httpError
 	if !errors.As(err, &he) {
@@ -141,7 +143,10 @@ func isEffortRejection(err error) bool {
 	if he.status != http.StatusBadRequest && he.status != http.StatusUnprocessableEntity {
 		return false
 	}
-	return strings.Contains(strings.ToLower(he.Error()), "effort")
+	if he.param != "" {
+		return strings.Contains(strings.ToLower(he.param), "effort")
+	}
+	return strings.Contains(strings.ToLower(he.message+" "+he.raw), "effort")
 }
 
 // negotiateReasoning applies effort to body and invokes attempt, which builds
@@ -169,7 +174,7 @@ func negotiateReasoning[T any](
 	onAdjusted func(requested, used string),
 	attempt func(effort string) (T, error),
 ) (T, error) {
-	if requested == "" || c.shapesReasoning() {
+	if requested == "" || c.shapesReasoning(body.Model) {
 		return attempt(requested)
 	}
 	session := agent.UpstreamSessionIDFrom(ctx)

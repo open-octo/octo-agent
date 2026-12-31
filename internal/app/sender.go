@@ -259,12 +259,7 @@ func buildClient(name, apiKey, baseURL, protocol string, headers map[string]stri
 		// client doesn't recognise leave the request in its generic shape.
 		client.Dialect = name
 		if v.CustomEndpoint {
-			// Custom endpoints keep the generic shape: a gateway usually
-			// fronts several upstreams under one model name, so neither its
-			// URL nor the model id safely selects a vendor dialect. The effort
-			// goes out verbatim and is negotiated per conversation (see
-			// openai.Client).
-			client.Dialect = ""
+			client.Dialect = customEndpointDialect(baseURL)
 		}
 		client.Headers = headers
 		client.Limiter = limiter
@@ -284,6 +279,16 @@ func buildClient(name, apiKey, baseURL, protocol string, headers map[string]stri
 	default:
 		return nil, fmt.Errorf("unknown protocol %q for provider %q", proto, name)
 	}
+}
+
+// customEndpointDialect returns the generic OpenAI-compatible shape for every
+// Custom endpoint. A gateway fronts arbitrary upstreams under arbitrary model
+// names, so neither the URL nor the model id is a safe dialect signal:
+// abliterated/renamed models are common and take a flat reasoning_effort.
+// DialectAuto remains available as an explicit opt-in for callers that want
+// the legacy model-id inference.
+func customEndpointDialect(string) string {
+	return openai.DialectGeneric
 }
 
 // isOfficialOpenAIBaseURL reports whether baseURL is api.openai.com itself,

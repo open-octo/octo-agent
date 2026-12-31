@@ -571,8 +571,8 @@ func TestBuildClient_CustomEndpointDialect(t *testing.T) {
 		if !ok {
 			t.Fatalf("buildClient(custom, %q) returned %T, want *openai.Client", base, p)
 		}
-		if oc.Dialect != "" {
-			t.Errorf("buildClient(custom, %q).Dialect = %q, want generic (empty)", base, oc.Dialect)
+		if oc.Dialect != openai.DialectGeneric {
+			t.Errorf("buildClient(custom, %q).Dialect = %q, want %q", base, oc.Dialect, openai.DialectGeneric)
 		}
 	}
 }
