@@ -52,6 +52,33 @@ func TestAutoDialectOptIn(t *testing.T) {
 	}
 }
 
+// DialectAuto's step-down re-applies the inferred dialect on every rung; a
+// rung that folds to the same wire value as the rejected one is skipped
+// instead of being retried. GLM-5.4 folds xhigh to max, so max → xhigh only
+// costs one request, then high succeeds.
+func TestAutoDialect_StepDownSkipsFoldedDuplicate(t *testing.T) {
+	resetEffortCaps()
+	t.Cleanup(resetEffortCaps)
+	rec := &effortRecorder{reject: func(got apiRequest) (int, string) {
+		if got.ReasoningEffort == "max" {
+			return http.StatusBadRequest, `{"error":{"message":"Unsupported value","type":"invalid_request_error","param":"reasoning_effort"}}`
+		}
+		return 0, ""
+	}}
+	srv := httptest.NewServer(http.HandlerFunc(rec.handler))
+	defer srv.Close()
+	c := newEffortClient(t, srv, DialectAuto)
+
+	if err := runEffortRequest(sessionCtx("s-auto-glm"), t, c, "glm-5.4", "max", false); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	_, efforts := rec.snapshot()
+	want := []string{"max", "high"}
+	if !reflect.DeepEqual(efforts, want) {
+		t.Errorf("efforts = %v, want %v", efforts, want)
+	}
+}
+
 // An OpenAI-shaped error can name the rejected field in `param` without using
 // the word "effort" in its human message; that must still trigger the step-down.
 func TestGenericEndpoint_EffortRejectionByParam(t *testing.T) {

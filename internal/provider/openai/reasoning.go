@@ -149,18 +149,61 @@ func isEffortRejection(err error) bool {
 	return strings.Contains(strings.ToLower(he.message+" "+he.raw), "effort")
 }
 
+// negotiatesReasoning reports whether the request should use the step-down
+// cascade. The generic shape always does; DialectAuto does too even when it
+// resolves a known family, so per-dialect folding (GLM/Kimi) happens on every
+// rung. Built-in vendors with an explicit dialect keep their existing single
+// shot.
+func (c *Client) negotiatesReasoning(model string) bool {
+	if c.Dialect == DialectAuto {
+		return true
+	}
+	return !c.shapesReasoning(model)
+}
+
+// reasoningSignature describes the reasoning fields applyReasoning would send
+// for effort, without mutating body. The negotiator uses it to skip a rung
+// whose fold produces the same wire value as the previous one (e.g. GLM xhigh
+// and max both map to max).
+func (c *Client) reasoningSignature(body *apiRequest, effort string) string {
+	probe := *body
+	probe.ReasoningEffort = ""
+	probe.Reasoning = nil
+	probe.Thinking = nil
+	probe.EnableThinking = nil
+	probe.ThinkingBudget = 0
+	c.applyReasoning(&probe, effort)
+	thinking := ""
+	if probe.Thinking != nil {
+		thinking = probe.Thinking.Type
+	}
+	enabled := -1
+	if probe.EnableThinking != nil {
+		if *probe.EnableThinking {
+			enabled = 1
+		} else {
+			enabled = 0
+		}
+	}
+	reasoning := ""
+	if probe.Reasoning != nil {
+		reasoning = probe.Reasoning.Effort
+	}
+	return fmt.Sprintf("%s|%s|%s|%d|%d", probe.ReasoningEffort, thinking, reasoning, probe.ThinkingBudget, enabled)
+}
+
 // negotiateReasoning applies effort to body and invokes attempt, which builds
 // the payload and performs one request attempt for that effort.
 //
-// Known dialects shape the effort themselves (see applyReasoning) and get a
-// single attempt, as does a request with no effort. The generic
-// OpenAI-compatible shape — every Custom endpoint, plus vendors without a
-// dialect of their own — forwards the requested effort verbatim instead of
-// clamping it up front. If the upstream answers 400/422 rejecting the value,
-// the request is retried one rung lower (max → xhigh → high → medium → low →
-// omitted) until one is accepted. The accepted rung is remembered for this
-// conversation and model so later calls in the conversation skip the rejected
-// rungs; other conversations sharing the model are unaffected.
+// The generic OpenAI-compatible shape and DialectAuto forward the requested
+// effort verbatim (Auto still lets its inferred dialect fold it); if the
+// upstream answers 400/422 rejecting the value, the request is retried one
+// rung lower (max → xhigh → high → medium → low → omitted) until one is
+// accepted. Rungs that a dialect folds to the same wire value are skipped.
+// Built-in vendors with an explicit dialect keep their single attempt. The
+// accepted rung is remembered for this conversation and model so later calls
+// skip the rejected rungs; other conversations sharing the model are
+// unaffected.
 //
 // Whenever the effort actually sent differs from requested — a remembered cap
 // or a fresh step-down — onAdjusted (if non-nil) is called once with both
@@ -174,7 +217,7 @@ func negotiateReasoning[T any](
 	onAdjusted func(requested, used string),
 	attempt func(effort string) (T, error),
 ) (T, error) {
-	if requested == "" || c.shapesReasoning(body.Model) {
+	if requested == "" || !c.negotiatesReasoning(body.Model) {
 		return attempt(requested)
 	}
 	session := agent.UpstreamSessionIDFrom(ctx)
@@ -183,8 +226,23 @@ func negotiateReasoning[T any](
 		effort = weakerEffort(effort, cap)
 	}
 	downgraded := false
+	seen := map[string]bool{}
+	var lastResult T
+	var lastErr error
 	for {
+		sig := c.reasoningSignature(body, effort)
+		if seen[sig] {
+			next, ok := nextLowerEffort(effort)
+			if !ok {
+				return lastResult, lastErr
+			}
+			effort = next
+			downgraded = true
+			continue
+		}
+		seen[sig] = true
 		result, err := attempt(effort)
+		lastResult, lastErr = result, err
 		if err == nil {
 			if effort != requested {
 				if downgraded {
