@@ -281,24 +281,14 @@ func buildClient(name, apiKey, baseURL, protocol string, headers map[string]stri
 	}
 }
 
-// customEndpointDialect picks the request dialect for a Custom endpoint
-// speaking the OpenAI protocol. A base URL that is a known vendor's endpoint
-// (as written, or with a trailing "/v1" dropped) gets that vendor's id as its
-// dialect, so a Custom entry pointed at api.deepseek.com behaves like the
-// DeepSeek vendor. A vendor whose id is no dialect constant (xai, minimax, …)
-// thereby keeps the generic shape, exactly as it does as a built-in vendor.
-// Any other URL — a gateway or proxy — gets DialectAuto, which infers the
-// dialect from each request's model id instead of clamping every effort to
-// the generic shape.
-func customEndpointDialect(baseURL string) string {
-	u := strings.TrimSuffix(strings.TrimSpace(baseURL), "/")
-	if id := VendorByBaseURL(u); id != "" {
-		return id
-	}
-	if id := VendorByBaseURL(strings.TrimSuffix(u, "/v1")); id != "" {
-		return id
-	}
-	return openai.DialectAuto
+// customEndpointDialect returns the generic OpenAI-compatible shape for every
+// Custom endpoint. A gateway fronts arbitrary upstreams under arbitrary model
+// names, so neither the URL nor the model id is a safe dialect signal:
+// abliterated/renamed models are common and take a flat reasoning_effort.
+// DialectAuto remains available as an explicit opt-in for callers that want
+// the legacy model-id inference.
+func customEndpointDialect(string) string {
+	return openai.DialectGeneric
 }
 
 // isOfficialOpenAIBaseURL reports whether baseURL is api.openai.com itself,
@@ -359,14 +349,15 @@ func (s sender) SendMessages(ctx context.Context, model, system string, msgs []a
 		return agent.Reply{}, errors.New("app: provider is nil")
 	}
 	resp, err := s.p.Send(ctx, provider.Request{
-		Model:           model,
-		SystemPrompt:    system,
-		Messages:        msgs,
-		MaxTokens:       maxTokens,
-		CacheKey:        s.cacheKey,
-		ThinkingBudget:  s.thinkingBudget,
-		ReasoningEffort: s.reasoningEffort,
-		OnServerTool:    serverToolSink(ctx),
+		Model:                     model,
+		SystemPrompt:              system,
+		Messages:                  msgs,
+		MaxTokens:                 maxTokens,
+		CacheKey:                  s.cacheKey,
+		ThinkingBudget:            s.thinkingBudget,
+		ReasoningEffort:           s.reasoningEffort,
+		OnServerTool:              serverToolSink(ctx),
+		OnReasoningEffortAdjusted: reasoningEffortSink(ctx),
 	})
 	if err != nil {
 		return agent.Reply{}, err
@@ -389,14 +380,15 @@ func (s sender) StreamMessages(
 		return agent.Reply{}, errors.New("app: provider is nil")
 	}
 	req := provider.Request{
-		Model:           model,
-		SystemPrompt:    system,
-		Messages:        msgs,
-		MaxTokens:       maxTokens,
-		CacheKey:        s.cacheKey,
-		ThinkingBudget:  s.thinkingBudget,
-		ReasoningEffort: s.reasoningEffort,
-		OnServerTool:    serverToolSink(ctx),
+		Model:                     model,
+		SystemPrompt:              system,
+		Messages:                  msgs,
+		MaxTokens:                 maxTokens,
+		CacheKey:                  s.cacheKey,
+		ThinkingBudget:            s.thinkingBudget,
+		ReasoningEffort:           s.reasoningEffort,
+		OnServerTool:              serverToolSink(ctx),
+		OnReasoningEffortAdjusted: reasoningEffortSink(ctx),
 	}
 	if sp, ok := s.p.(provider.StreamingProvider); ok {
 		resp, err := sp.SendStream(ctx, req, provider.StreamCallbacks{
@@ -432,15 +424,16 @@ func (s sender) SendMessagesWithTools(
 		return agent.Reply{}, errors.New("app: provider is nil")
 	}
 	resp, err := s.p.Send(ctx, provider.Request{
-		Model:           model,
-		SystemPrompt:    system,
-		Messages:        msgs,
-		MaxTokens:       maxTokens,
-		CacheKey:        s.cacheKey,
-		Tools:           toolDefs,
-		ThinkingBudget:  s.thinkingBudget,
-		ReasoningEffort: s.reasoningEffort,
-		OnServerTool:    serverToolSink(ctx),
+		Model:                     model,
+		SystemPrompt:              system,
+		Messages:                  msgs,
+		MaxTokens:                 maxTokens,
+		CacheKey:                  s.cacheKey,
+		Tools:                     toolDefs,
+		ThinkingBudget:            s.thinkingBudget,
+		ReasoningEffort:           s.reasoningEffort,
+		OnServerTool:              serverToolSink(ctx),
+		OnReasoningEffortAdjusted: reasoningEffortSink(ctx),
 	})
 	if err != nil {
 		return agent.Reply{}, err
@@ -463,15 +456,16 @@ func (s sender) StreamMessagesWithTools(
 		return agent.Reply{}, errors.New("app: provider is nil")
 	}
 	req := provider.Request{
-		Model:           model,
-		SystemPrompt:    system,
-		Messages:        msgs,
-		MaxTokens:       maxTokens,
-		CacheKey:        s.cacheKey,
-		Tools:           toolDefs,
-		ThinkingBudget:  s.thinkingBudget,
-		ReasoningEffort: s.reasoningEffort,
-		OnServerTool:    serverToolSink(ctx),
+		Model:                     model,
+		SystemPrompt:              system,
+		Messages:                  msgs,
+		MaxTokens:                 maxTokens,
+		CacheKey:                  s.cacheKey,
+		Tools:                     toolDefs,
+		ThinkingBudget:            s.thinkingBudget,
+		ReasoningEffort:           s.reasoningEffort,
+		OnServerTool:              serverToolSink(ctx),
+		OnReasoningEffortAdjusted: reasoningEffortSink(ctx),
 	}
 	if sp, ok := s.p.(provider.StreamingProvider); ok {
 		resp, err := sp.SendStream(ctx, req, provider.StreamCallbacks{
@@ -518,6 +512,25 @@ func serverToolSink(ctx context.Context) func(provider.ServerToolStep) {
 			Page:    convertServerToolPage(step.Page),
 		})
 	}
+}
+
+// reasoningEffortSink reads the per-turn sink the agent stamped into ctx and
+// adapts it to the provider's callback type.
+func reasoningEffortSink(ctx context.Context) func(requested, used string) {
+	fn := agent.ReasoningEffortSinkFrom(ctx)
+	if fn == nil {
+		return nil
+	}
+	return func(requested, used string) {
+		fn(agent.ReasoningEffortAdjustment{Requested: requested, Used: used})
+	}
+}
+
+// ForgetReasoningEffortCaps drops the OpenAI clients' remembered reasoning
+// effort caps for sessionID (every session when ""). Call it when the user
+// changes the reasoning level so the next request probes that level fresh.
+func ForgetReasoningEffortCaps(sessionID string) {
+	openai.ForgetReasoningEffortCaps(sessionID)
 }
 
 func convertServerToolSources(in []provider.ServerToolSource) []agent.ServerToolSource {

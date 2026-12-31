@@ -223,6 +223,15 @@ type Server struct {
 	senderCache   map[string]agent.Sender
 	senderCacheMu sync.Mutex
 
+	// reasoningAdjusted records, per session, the last (requested, used)
+	// reasoning-effort pair reported by a provider after the upstream rejected
+	// the requested level. The composer must show the level actually in use,
+	// so sessionStatusFieldsWith prefers Used while an entry exists. Cleared
+	// when the user changes the reasoning level (global) or the session's
+	// model. In-memory: after a restart the first turn re-learns it.
+	reasoningAdjustedMu sync.Mutex
+	reasoningAdjusted   map[string]reasoningEffortAdjustment
+
 	// titlePending guards one in-flight title generation per session
 	// (lazily initialised by claimTitleGeneration).
 	titlePending map[string]bool

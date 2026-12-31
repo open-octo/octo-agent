@@ -69,14 +69,8 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 		Tools:          toAPITools(req.Tools, c.ServerWebSearch),
 		PromptCacheKey: c.promptCacheKey(req.CacheKey),
 	}
-	c.applyReasoning(&body, req.ReasoningEffort)
 	if body.MaxTokens <= 0 {
 		body.MaxTokens = DefaultMaxTokens
-	}
-
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return provider.Response{}, fmt.Errorf("openai: marshal stream request: %w", err)
 	}
 
 	// The rate-limit slot covers the whole stream — request establishment and
@@ -98,40 +92,43 @@ func (c *Client) SendStream(ctx context.Context, req provider.Request, cb provid
 	// Retry only request establishment (build → send → status check). Once the
 	// body below starts streaming we can't retry without duplicating emitted
 	// tokens. On success the attempt returns the open response for scanning.
-	resp, err := retry.Do(streamCtx, c.policy(), func(ctx context.Context) (*http.Response, retry.Decision, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpointURL(), bytes.NewReader(payload))
+	// negotiateReasoning re-runs this block one effort rung lower when a
+	// generic endpoint rejects the reasoning_effort value — safe here because
+	// that rejection is a non-2xx response before any token has streamed.
+	resp, err := negotiateReasoning(ctx, c, &body, req.ReasoningEffort, req.OnReasoningEffortAdjusted, func(effort string) (*http.Response, error) {
+		c.applyReasoning(&body, effort)
+		payload, err := json.Marshal(body)
 		if err != nil {
-			return nil, retry.Decision{}, fmt.Errorf("openai: build stream request: %w", err)
+			return nil, fmt.Errorf("openai: marshal stream request: %w", err)
 		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("User-Agent", version.UserAgent())
-		httpReq.Header.Set("Accept", "text/event-stream")
-		if c.APIKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
-		}
-		provider.SetSessionHeader(ctx, httpReq.Header, c.endpointURL())
-		for k, v := range c.Headers {
-			httpReq.Header.Set(k, v)
-		}
-
-		resp, err := c.streamingHTTPClient().Do(httpReq)
-		if err != nil {
-			return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: send stream: %w", err)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-			resp.Body.Close()
-			dec := retry.Decision{Retry: retry.RetryableStatus(resp.StatusCode), RetryAfter: retry.RetryAfterHeader(resp.Header)}
-			var apiErr apiError
-			if jerr := json.Unmarshal(respBody, &apiErr); jerr == nil && apiErr.Error.Message != "" {
-				return nil, dec, fmt.Errorf(
-					"openai: HTTP %d (%s): %s",
-					resp.StatusCode, apiErr.Error.Type, apiErr.Error.Message,
-				)
+		return retry.Do(streamCtx, c.policy(), func(ctx context.Context) (*http.Response, retry.Decision, error) {
+			httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpointURL(), bytes.NewReader(payload))
+			if err != nil {
+				return nil, retry.Decision{}, fmt.Errorf("openai: build stream request: %w", err)
 			}
-			return nil, dec, fmt.Errorf("openai: HTTP %d: %s", resp.StatusCode, string(respBody))
-		}
-		return resp, retry.Decision{}, nil
+			httpReq.Header.Set("Content-Type", "application/json")
+			httpReq.Header.Set("User-Agent", version.UserAgent())
+			httpReq.Header.Set("Accept", "text/event-stream")
+			if c.APIKey != "" {
+				httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+			}
+			provider.SetSessionHeader(ctx, httpReq.Header, c.endpointURL())
+			for k, v := range c.Headers {
+				httpReq.Header.Set(k, v)
+			}
+
+			resp, err := c.streamingHTTPClient().Do(httpReq)
+			if err != nil {
+				return nil, retry.Decision{Retry: retry.RetryableErr(ctx, err)}, fmt.Errorf("openai: send stream: %w", err)
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+				resp.Body.Close()
+				dec := retry.Decision{Retry: retry.RetryableStatus(resp.StatusCode), RetryAfter: retry.RetryAfterHeader(resp.Header)}
+				return nil, dec, newHTTPError(resp.StatusCode, respBody)
+			}
+			return resp, retry.Decision{}, nil
+		})
 	})
 	if err != nil {
 		return provider.Response{}, err

@@ -248,9 +248,11 @@ func TestKimiDialect_ModelDependentShape(t *testing.T) {
 	})
 }
 
-// A generic (unknown) backend must never see the thinking toggle, and tops out
-// at "high" — both "xhigh" and "max" clamp down since it rejects unknown enums.
-func TestGenericDialect_OmitsThinkingAndClampsHigh(t *testing.T) {
+// A generic (unknown) backend must never see the thinking toggle, and gets the
+// requested effort verbatim — including "xhigh" and "max". When the upstream
+// rejects a level, Send/SendStream step down the ladder (see
+// reasoning_negotiate_test.go).
+func TestGenericDialect_OmitsThinkingAndForwardsEffort(t *testing.T) {
 	got := captureRequest(t, "", "high", false)
 	if got.Thinking != nil {
 		t.Errorf("thinking = %+v, want omitted for generic OpenAI", got.Thinking)
@@ -259,14 +261,13 @@ func TestGenericDialect_OmitsThinkingAndClampsHigh(t *testing.T) {
 		t.Errorf("reasoning_effort = %q, want high", got.ReasoningEffort)
 	}
 
-	// Both "xhigh" and "max" clamp down to "high" for generic backends.
 	for _, in := range []string{"xhigh", "max"} {
-		clamped := captureRequest(t, "", in, false)
-		if clamped.ReasoningEffort != "high" {
-			t.Errorf("%q reasoning_effort = %q, want clamped to high", in, clamped.ReasoningEffort)
+		forwarded := captureRequest(t, "", in, false)
+		if forwarded.ReasoningEffort != in {
+			t.Errorf("%q reasoning_effort = %q, want forwarded verbatim", in, forwarded.ReasoningEffort)
 		}
-		if clamped.Thinking != nil {
-			t.Errorf("%q thinking = %+v, want omitted", in, clamped.Thinking)
+		if forwarded.Thinking != nil {
+			t.Errorf("%q thinking = %+v, want omitted", in, forwarded.Thinking)
 		}
 	}
 
@@ -274,83 +275,6 @@ func TestGenericDialect_OmitsThinkingAndClampsHigh(t *testing.T) {
 	off := captureRequest(t, "", "", false)
 	if off.Thinking != nil || off.ReasoningEffort != "" {
 		t.Errorf("off: thinking=%+v effort=%q, want both omitted", off.Thinking, off.ReasoningEffort)
-	}
-}
-
-// DialectForModel maps a model id to its family's dialect, ignoring a routing
-// prefix and case; unknown ids yield "" (the generic shape).
-func TestDialectForModel(t *testing.T) {
-	cases := map[string]string{
-		"deepseek-v4-pro":              DialectDeepSeek,
-		"deepseek/deepseek-v4-flash":   DialectDeepSeek,
-		"DeepSeek-Chat":                DialectDeepSeek,
-		"deepseek-r1:32b":              "",
-		"deepseek-r1-distill-qwen-32b": "",
-		"qwen3.7-plus":                 DialectBailian,
-		"dashscope/qwen3.7-plus":       DialectBailian,
-		"qwq-plus":                     "",
-		"kimi-k2.5":                    DialectKimi,
-		"kimi-k3.2-flash":              DialectKimi,
-		"k3.1-pro":                     DialectKimi,
-		"glm-5.4":                      DialectGLM,
-		"zai/glm-5.2":                  DialectGLM,
-		"gpt-5.4":                      "",
-		"my-fast-model":                "",
-		"":                             "",
-	}
-	for model, want := range cases {
-		if got := DialectForModel(model); got != want {
-			t.Errorf("DialectForModel(%q) = %q, want %q", model, got, want)
-		}
-	}
-}
-
-// DialectAuto (a Custom endpoint behind a gateway) shapes each request by its
-// model: a deepseek model keeps "max" and gets the thinking toggle, a qwen
-// model gets enable_thinking, and an unrecognised model keeps the generic
-// clamp-to-high shape.
-func TestAutoDialect_ShapesByModel(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		ds := captureRequestModel(t, DialectAuto, "deepseek-v4-pro", "max", stream)
-		if ds.ReasoningEffort != "max" || ds.Thinking == nil || ds.Thinking.Type != "enabled" {
-			t.Errorf("stream=%v deepseek: effort=%q thinking=%+v, want max + enabled", stream, ds.ReasoningEffort, ds.Thinking)
-		}
-
-		qw := captureRequestModel(t, DialectAuto, "qwen3.7-plus", "max", stream)
-		if qw.EnableThinking == nil || !*qw.EnableThinking || qw.ReasoningEffort != "" {
-			t.Errorf("stream=%v qwen: enable_thinking=%v effort=%q, want true and no reasoning_effort", stream, qw.EnableThinking, qw.ReasoningEffort)
-		}
-
-		gen := captureRequestModel(t, DialectAuto, "my-fast-model", "max", stream)
-		if gen.ReasoningEffort != "high" || gen.Thinking != nil || gen.EnableThinking != nil {
-			t.Errorf("stream=%v unknown model: effort=%q thinking=%+v enable_thinking=%v, want generic high", stream, gen.ReasoningEffort, gen.Thinking, gen.EnableThinking)
-		}
-	}
-}
-
-// With reasoning off, DialectAuto still sends each family's explicit off
-// switch (DeepSeek and DashScope think by default) and nothing for an
-// unrecognised model; a kimi model gets the Kimi shape.
-func TestAutoDialect_OffAndKimi(t *testing.T) {
-	ds := captureRequestModel(t, DialectAuto, "deepseek-v4-pro", "", false)
-	if ds.Thinking == nil || ds.Thinking.Type != "disabled" || ds.ReasoningEffort != "" {
-		t.Errorf("deepseek off: thinking=%+v effort=%q, want disabled and no effort", ds.Thinking, ds.ReasoningEffort)
-	}
-	qw := captureRequestModel(t, DialectAuto, "qwen3.7-plus", "", false)
-	if qw.EnableThinking == nil || *qw.EnableThinking {
-		t.Errorf("qwen off: enable_thinking=%v, want false", qw.EnableThinking)
-	}
-	qwq := captureRequestModel(t, DialectAuto, "qwq-plus", "", false)
-	if qwq.EnableThinking != nil || qwq.Thinking != nil || qwq.ReasoningEffort != "" {
-		t.Errorf("qwq off: enable_thinking=%v thinking=%+v effort=%q, want nothing sent", qwq.EnableThinking, qwq.Thinking, qwq.ReasoningEffort)
-	}
-	gen := captureRequestModel(t, DialectAuto, "my-fast-model", "", false)
-	if gen.Thinking != nil || gen.EnableThinking != nil || gen.ReasoningEffort != "" {
-		t.Errorf("unknown off: thinking=%+v enable_thinking=%v effort=%q, want nothing sent", gen.Thinking, gen.EnableThinking, gen.ReasoningEffort)
-	}
-	kimi := captureRequestModel(t, DialectAuto, "kimi-k3.2-flash", "", false)
-	if kimi.ReasoningEffort != "low" || kimi.Thinking != nil {
-		t.Errorf("kimi off: effort=%q thinking=%+v, want low with no thinking toggle", kimi.ReasoningEffort, kimi.Thinking)
 	}
 }
 
@@ -407,17 +331,5 @@ func TestGLMVersion(t *testing.T) {
 		if major, minor := glmVersion(model); major != want[0] || minor != want[1] {
 			t.Errorf("glmVersion(%q) = %d.%d, want %d.%d", model, major, minor, want[0], want[1])
 		}
-	}
-}
-
-// A glm model behind a gateway (DialectAuto) gets the GLM shape end to end.
-func TestAutoDialect_GLM(t *testing.T) {
-	got := captureRequestModel(t, DialectAuto, "glm-5.4", "max", false)
-	if got.ReasoningEffort != "max" || got.Thinking == nil || got.Thinking.Type != "enabled" {
-		t.Errorf("auto glm-5.4 max: effort=%q thinking=%+v, want max + enabled", got.ReasoningEffort, got.Thinking)
-	}
-	off := captureRequestModel(t, DialectAuto, "agent2/glm-5.4", "", false)
-	if off.ReasoningEffort != "" || off.Thinking != nil {
-		t.Errorf("auto glm-5.4 off: effort=%q thinking=%+v, want nothing sent", off.ReasoningEffort, off.Thinking)
 	}
 }

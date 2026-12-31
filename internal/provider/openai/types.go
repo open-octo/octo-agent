@@ -50,7 +50,8 @@ type apiRequest struct {
 	// answering ("low" | "medium" | "high" | "xhigh" | "max"). Omitted when
 	// empty so non-reasoning models are unaffected. Set via
 	// Client.applyReasoning, which normalises the value per dialect (DeepSeek
-	// verbatim, OpenAI "max"→"xhigh", generic clamps "xhigh"/"max"→"high").
+	// verbatim, OpenAI "max"→"xhigh", generic verbatim with step-down
+	// negotiation on rejection — see negotiateReasoning).
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	// Reasoning is OpenRouter's own reasoning-tuning shape: a nested object
 	// rather than the flat reasoning_effort field above. OpenRouter's schema
@@ -264,6 +265,7 @@ type apiError struct {
 	Error struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
+		Param   string `json:"param"`
 		Code    string `json:"code"`
 	} `json:"error"`
 }

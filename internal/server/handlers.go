@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-octo/octo-agent/internal/agent"
 	"github.com/open-octo/octo-agent/internal/agentprofile"
+	"github.com/open-octo/octo-agent/internal/app"
 	"github.com/open-octo/octo-agent/internal/config"
 	"github.com/open-octo/octo-agent/internal/datahome"
 	"github.com/open-octo/octo-agent/internal/executil"
@@ -261,6 +262,14 @@ func (srv *Server) sessionStatusFieldsWith(cfg config.Config, cfgErr error, sess
 		}
 		eff := cfg.EffectiveShowReasoning(nil)
 		showReasoning = &eff
+	}
+	// The composer shows the level actually in use: after an upstream rejection
+	// the provider settled on a lower level for this session, so report that
+	// instead of the global request until the user changes the level or model.
+	if sess != nil {
+		if used, ok := srv.effectiveReasoningEffort(sess.ID); ok {
+			reasoningEffort = used
+		}
 	}
 	// Report the session's persisted context usage (its real last-turn token
 	// count) so the list — and thus a page refresh — carries a correct value
@@ -1016,6 +1025,8 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.forgetTurnLock(id)
+	s.clearReasoningEffortAdjusted(id)
+	app.ForgetReasoningEffortCaps(id)
 	s.removeAgentEvents(id)                 // and its persisted agent-event trails
 	tools.CloseSessionBackgroundManager(id) // reap the session's background daemons
 	tools.CloseSessionSubAgentManager(id)   // and its sub-agents
@@ -1055,6 +1066,8 @@ func (s *Server) deleteSessionsByID(ids []string) (deleted []string, failed map[
 			continue
 		}
 		s.forgetTurnLock(id)
+		s.clearReasoningEffortAdjusted(id)
+		app.ForgetReasoningEffortCaps(id)
 		s.removeAgentEvents(id)                 // and its persisted agent-event trails
 		tools.CloseSessionBackgroundManager(id) // reap the session's background daemons
 		tools.CloseSessionSubAgentManager(id)   // and its sub-agents
@@ -1701,6 +1714,23 @@ func (s *Server) handleUpdateSessionModel(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// A different model has its own upstream and capabilities: drop any
+	// downgraded level learned for the previous model and push the requested
+	// level back so the composer chip matches the model now selected.
+	s.clearReasoningEffortAdjusted(id)
+	app.ForgetReasoningEffortCaps(id)
+	if s.wsHub != nil {
+		_, pm, re, sr, ctxUsage := s.sessionStatusFields(sess)
+		s.wsHub.broadcast(id, map[string]any{
+			"type":             "session_update",
+			"session_id":       id,
+			"permission_mode":  pm,
+			"reasoning_effort": re,
+			"show_reasoning":   sr,
+			"context_usage":    ctxUsage,
+		})
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"model":    model,
@@ -1770,6 +1800,12 @@ func (s *Server) handleUpdateSessionReasoningEffort(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
 		return
 	}
+
+	// The requested level changed: earlier downgrades no longer describe any
+	// session, and remembered provider caps must be re-probed against the new
+	// level. Reasoning is global, so every session resets.
+	s.clearReasoningEffortAdjusted("")
+	app.ForgetReasoningEffortCaps("")
 
 	// The default sender embeds reasoning_effort; rebuild it so existing
 	// unbound sessions pick up the new effort on their next turn. Per-entry

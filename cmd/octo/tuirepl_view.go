@@ -21,6 +21,7 @@ import (
 	"github.com/muesli/reflow/truncate"
 	"github.com/open-octo/octo-agent/internal/agent"
 	"github.com/open-octo/octo-agent/internal/agentprofile"
+	"github.com/open-octo/octo-agent/internal/app"
 	"github.com/open-octo/octo-agent/internal/config"
 	"github.com/open-octo/octo-agent/internal/permission"
 	"github.com/open-octo/octo-agent/internal/tools"
@@ -1349,6 +1350,10 @@ func (m *tuiModel) dispatchModel(name string) (tea.Model, tea.Cmd) {
 			m.println(noticeStyle.Render(fmt.Sprintf("Default model set to %q", name)))
 		}
 	}
+	// A new model can have a different effort ceiling: drop the old model's
+	// learned caps for this session and let its first downgrade report again.
+	app.ForgetReasoningEffortCaps(m.a.UpstreamSessionID)
+	m.lastReasoningAdjusted = ""
 	return m, nil
 }
 
@@ -1427,6 +1432,10 @@ func (m *tuiModel) dispatchThinking(level string) (tea.Model, tea.Cmd) {
 
 	m.a.SetSender(newSender)
 	m.cfg.reasoningEffort = level
+	// The user explicitly picked a level: drop the remembered cap so the next
+	// request probes it fresh, and let a resulting downgrade report again.
+	app.ForgetReasoningEffortCaps(m.a.UpstreamSessionID)
+	m.lastReasoningAdjusted = ""
 	return m, nil
 }
 
